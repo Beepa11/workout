@@ -259,8 +259,9 @@ function setTimer(value) {
   drawTimer();
 }
 
-function startRest(seconds) {
-  if (seconds > 0) setTimer({ end: Date.now() + seconds * 1000, total: seconds, rang: false });
+// "set" remembers which set started the timer, so unchecking it can stop the timer.
+function startRest(seconds, set) {
+  if (seconds > 0) setTimer({ end: Date.now() + seconds * 1000, total: seconds, rang: false, set });
 }
 
 function drawTimer() {
@@ -488,8 +489,10 @@ function toggleDone(i, s) {
   saveWorkout();
   if (set.done) {
     if (workoutFinished()) setTimer(null);
-    else if (live && info(item.name).kind !== "cardio") startRest(item.rest);
+    else if (live && info(item.name).kind !== "cardio") startRest(item.rest, i + "-" + s);
     if (info(item.name).kind === "weight" && set.w === null) toast("Saved without a weight. Tap the set to add one.");
+  } else if (timer && timer.set === i + "-" + s) {
+    setTimer(null); // checked by accident
   }
   drawWorkout();
 }

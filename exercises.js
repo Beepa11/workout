@@ -378,6 +378,15 @@ const HARDER_TIPS = {
   "Nordic curl negatives": "Lower more slowly, or use less help from your hands.",
 };
 
+// These start with a 2.5 lb jump, because 5 lb is a lot for a small muscle.
+// You can change the jump for any exercise in the app, from its ••• button.
+const SMALL_STEP_EXERCISES = [
+  "Dumbbell lateral raise", "Seated lateral raise", "Leaning lateral raise", "Cable lateral raise",
+  "Dumbbell front raise", "Cable front raise", "Dumbbell rear delt fly", "Cable rear delt fly",
+  "Cable external rotation", "Cable internal rotation", "Prone Y raise", "Prone T raise",
+  "Scaption raise", "Cuban press",
+];
+
 // Turn the text above into a list the app can use.
 const LIBRARY = [];
 for (const group in LIBRARY_TEXT) {

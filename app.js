@@ -7,7 +7,7 @@
 const DAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const WEEK = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAMES = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
-const WEIGHT_STEP = 5; // pounds added by the + button
+const WEIGHT_STEPS = [1, 2.5, 5, 10]; // choices for how many pounds the + button adds
 const BACKUP_EVERY_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -45,7 +45,7 @@ function toNumber(value, max) {
 // Everything lives in this phone's browser storage under one name.
 
 const SAVE_NAME = "workout-logger";
-const emptyData = () => ({ version: 1, workouts: {}, plan: {}, custom: [], rest: 90, lastExport: null, remindAfter: null });
+const emptyData = () => ({ version: 1, workouts: {}, plan: {}, custom: [], notes: {}, steps: {}, rest: 90, lastExport: null, remindAfter: null });
 let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
 let data = loadData();
 
@@ -112,6 +112,13 @@ function cleanData(raw) {
     name: String(c.name).slice(0, 80),
     kind: ["weight", "body", "assist", "time", "cardio"].includes(c.kind) ? c.kind : "weight",
   }));
+  // Notes and weight jumps are stored by exercise name.
+  for (const [name, note] of Object.entries(raw.notes || {})) {
+    if (typeof note === "string" && note.trim()) clean.notes[name.slice(0, 80)] = note.slice(0, 500);
+  }
+  for (const [name, step] of Object.entries(raw.steps || {})) {
+    if (WEIGHT_STEPS.includes(step)) clean.steps[name.slice(0, 80)] = step;
+  }
   clean.rest = toNumber(raw.rest, 900) ?? 90;
   clean.lastExport = time(raw.lastExport);
   clean.remindAfter = time(raw.remindAfter);
@@ -157,12 +164,19 @@ function openWorkout(date, day) {
   return { date, day, updated: 0, items: planFor(day).map((p) => newItem(p, date, day)) };
 }
 
+// How many pounds one tap adds for this exercise.
+const stepOf = (name) => data.steps[name] || (SMALL_STEP_EXERCISES.includes(name) ? 2.5 : 5);
+
+// If the app is also open in a Chrome tab, start from whatever that copy saved,
+// so an old copy can never wipe newer workouts.
+function catchUp() {
+  if (localStorage.getItem(SAVE_NAME) !== lastSaved) data = loadData();
+}
+
 function saveWorkout() {
   // Undo would also wipe this newer change, so stop offering it.
   if (undoAction) { undoAction = null; $("#toast").hidden = true; }
-  // If the app is also open in a Chrome tab, start from whatever that copy saved,
-  // so an old copy can never wipe newer workouts.
-  if (localStorage.getItem(SAVE_NAME) !== lastSaved) data = loadData();
+  catchUp();
   current.updated = Date.now();
   data.workouts[current.date + "_" + current.day] = current;
   if (save() && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -216,10 +230,10 @@ function progress(item) {
 
 function harderText(name, when) {
   const e = info(name);
-  if (e.kind === "assist") return `Use ${WEIGHT_STEP} lb less help ${when}.`;
+  if (e.kind === "assist") return `Use ${stepOf(name)} lb less help ${when}.`;
   if (e.kind === "body") return HARDER_TIPS[name] || "Add a little weight, or pick a harder version.";
   if (e.kind === "time") return `Add weight or hold longer ${when}.`;
-  return `Add ${WEIGHT_STEP} lb ${when}.`;
+  return `Add ${stepOf(name)} lb ${when}.`;
 }
 
 const repWord = (e) => ({ time: "sec", cardio: "min" })[e.kind] || "reps";
@@ -347,8 +361,9 @@ function drawWorkout() {
 
   $("#screen").innerHTML = `
     ${isPast
-      ? `<div class="note"><p>You're looking at <b>${niceDate(current.date)}</b>. Changes here are saved to that day.</p>
-         <button class="main" data-do="today">Back to today</button></div>`
+      ? `<div class="note"><p>You're editing <b>${niceDate(current.date)}</b>. Every change saves to that day.</p>
+         <div class="row"><button class="main" data-do="today">Back to today</button>
+         ${isSaved() ? `<button data-do="change-date">Change date</button>` : ""}</div></div>`
       : `<div class="days">${days}</div>`}
     <header class="top">
       <div><h1>${DAY_NAMES[current.day]}</h1><p>${PLAN[current.day].title}</p></div>
@@ -361,9 +376,13 @@ function drawWorkout() {
     <button class="wide" data-do="add">Add exercise</button>
     ${!isPast && current.items.length && changedFromPlan()
       ? `<div class="note"><p>You changed this workout. The changes are only for today unless you keep them.</p>
-         <button data-do="keep-plan">Use this every ${DAY_NAMES[current.day]}</button></div>` : ""}`;
+         <button data-do="keep-plan">Use this every ${DAY_NAMES[current.day]}</button></div>` : ""}
+    ${isSaved() ? `<button class="wide danger" data-do="delete-workout">${isPast ? "Delete this workout" : "Start today over"}</button>` : ""}`;
   updateAwake();
 }
+
+// Has anything been changed in this workout yet?
+const isSaved = () => Boolean(data.workouts[current.date + "_" + current.day]);
 
 function finishedHtml() {
   const ups = current.items.filter((i) => progress(i) === "up");
@@ -391,7 +410,7 @@ function cardHtml(i) {
   else if (last && !item.bumped && !weightChanged(item, last) && !item.sets.some((s) => s.done) && last.items.every((x) => progress(x) === "up")) {
     const canApply = (e.kind === "weight" || e.kind === "assist") && last.sets.some((s) => s.w !== null);
     tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "today")}</p>
-      ${canApply ? `<button data-do="bump" data-i="${i}">${e.kind === "assist" ? "−" : "+"}${WEIGHT_STEP} lb</button>` : ""}</div>`;
+      ${canApply ? `<button data-do="bump" data-i="${i}">${e.kind === "assist" ? "−" : "+"}${stepOf(item.name)} lb</button>` : ""}</div>`;
   }
 
   return `<section class="card ${allDone ? "finished" : ""}" data-card="${i}">
@@ -399,11 +418,13 @@ function cardHtml(i) {
       <div><h2>${esc(item.name)}</h2><p>${targetText(item)}</p></div>
       <button class="icon" data-do="menu" data-i="${i}" aria-label="Options for ${esc(item.name)}">•••</button>
     </div>
+    ${data.notes[item.name] ? `<button class="mynote" data-do="note" data-i="${i}" aria-label="Edit note">${esc(data.notes[item.name])}</button>` : ""}
     ${tip}
     ${item.sets.map((_, s) => setHtml(i, s, e, last)).join("")}
     <div class="setcount">
       <button data-do="del-set" data-i="${i}" ${item.sets.length < 2 ? "disabled" : ""}>Remove set</button>
       <button data-do="add-set" data-i="${i}">Add set</button>
+      ${data.notes[item.name] ? "" : `<button data-do="note" data-i="${i}">Add note</button>`}
     </div>
   </section>`;
 }
@@ -487,7 +508,7 @@ function stepNumber(button) {
   const { i, s, f, by } = button.dataset;
   const e = info(current.items[i].name);
   const now = current.items[i].sets[s][f];
-  const step = f === "w" ? WEIGHT_STEP : e.kind === "time" || e.kind === "cardio" ? 5 : 1;
+  const step = f === "w" ? stepOf(e.name) : e.kind === "time" || e.kind === "cardio" ? 5 : 1;
   // An empty barbell weighs 45, so start there.
   const next = f === "w" && now === null && by > 0 && e.gear === "Barbell" ? 45 : (now ?? 0) + step * by;
   document.activeElement.blur();
@@ -547,18 +568,40 @@ function swapExercise(i, name) {
 
 // ---------------------------------------------------------------- 7 HISTORY
 
+let historyTab = "exercises";
+
 function drawHistoryList() {
+  const tabs = [["exercises", "Exercises"], ["workouts", "Workouts"]].map(([id, label]) =>
+    `<button data-do="history-tab" data-id="${id}" aria-pressed="${historyTab === id}">${label}</button>`).join("");
+  $("#screen").innerHTML = `<header class="top"><h1>History</h1></header>
+    <div class="choice">${tabs}</div>
+    ${historyTab === "workouts" ? workoutListHtml() : exerciseListHtml()}`;
+}
+
+function exerciseListHtml() {
   const names = [...new Set(Object.values(data.workouts).flatMap((w) => w.items.map((i) => i.name)))];
   const rows = names.map((name) => ({ name, sessions: sessionsOf(name) })).filter((x) => x.sessions.length)
     .sort((a, b) => b.sessions.at(-1).date.localeCompare(a.sessions.at(-1).date) || a.name.localeCompare(b.name));
-  $("#screen").innerHTML = `<header class="top"><h1>History</h1></header>
-    ${rows.length ? `<div class="list">${rows.map(({ name, sessions }) => {
-      const last = sessions.at(-1);
-      const e = info(name);
-      return `<a href="#history/${encodeURIComponent(name)}"><b>${esc(name)}</b>
-        <small>${niceDate(last.date)} · ${setText(e, bestSet(e, last.sets))} · ${plural(sessions.length, "session")}</small></a>`;
-    }).join("")}</div>`
-      : `<div class="empty"><h2>No history yet</h2><p>Check off a set and the exercise shows up here with its graph.</p><a class="button" href="#workout">Go to workout</a></div>`}`;
+  if (!rows.length) {
+    return `<div class="empty"><h2>No history yet</h2><p>Check off a set and the exercise shows up here with its graph.</p><a class="button" href="#workout">Go to workout</a></div>`;
+  }
+  return `<div class="list">${rows.map(({ name, sessions }) => {
+    const last = sessions.at(-1);
+    const e = info(name);
+    return `<a href="#history/${encodeURIComponent(name)}"><b>${esc(name)}</b>
+      <small>${niceDate(last.date)} · ${setText(e, bestSet(e, last.sets))} · ${plural(sessions.length, "session")}</small></a>`;
+  }).join("")}</div>`;
+}
+
+function workoutListHtml() {
+  const all = Object.values(data.workouts).sort((a, b) => b.date.localeCompare(a.date) || b.updated - a.updated);
+  return `<p class="hint">Tap a workout to fix it, move it to another date, or delete it.</p>
+    <button class="wide" data-do="add-past">Add a missed workout</button>
+    <div class="list">${all.map((w) => {
+      const sets = w.items.flatMap((i) => i.sets);
+      return `<button data-do="open-past" data-date="${w.date}" data-day="${w.day}"><b>${niceDate(w.date)}</b>
+        <small>${DAY_NAMES[w.day]} workout · ${sets.filter((x) => x.done).length} of ${plural(sets.length, "set")} done</small></button>`;
+    }).join("")}</div>`;
 }
 
 // Heaviest set. Ties go to the one with more reps.
@@ -794,8 +837,84 @@ function showMenu(i) {
     <div class="line"><span>Lowest ${unit}</span>${bigStepper("lo-" + i, item.lo)}</div>
     <div class="line"><span>Top ${unit}</span>${bigStepper("hi-" + i, item.hi)}</div>
     <div class="line"><span>Rest</span>${bigStepper("rest-" + i, clock(item.rest))}</div>
+    ${info(item.name).kind === "cardio" ? "" : `<p class="ask">Weight jump, in pounds</p>
+    <div class="choice">${WEIGHT_STEPS.map((n) => `<button data-do="weight-step" data-i="${i}" data-n="${n}" aria-pressed="${stepOf(item.name) === n}">${n}</button>`).join("")}</div>`}
+    <button class="wide" data-do="note" data-i="${i}">${data.notes[item.name] ? "Edit note" : "Add note"}</button>
     <button class="wide danger" data-do="remove" data-i="${i}">Remove exercise</button>
     <button class="main wide" data-do="close-sheet">Close</button>`);
+}
+
+function showNote(i) {
+  const name = current.items[i].name;
+  showSheet(`<h2>${esc(name)} note</h2>
+    <textarea id="note" data-name="${esc(name)}" maxlength="500" rows="4" aria-label="Note" placeholder="Seat height, grip, what to watch for">${esc(data.notes[name] || "")}</textarea>
+    <p class="hint">Saves as you type. Shows every time you do this exercise.</p>
+    <button class="main wide" data-do="close-sheet">Done</button>`);
+}
+
+// Pick a date for a missed workout, or move the open workout to another date.
+function showDatePicker(moving) {
+  const date = moving ? current.date : dateKey(new Date(Date.now() - DAY_MS));
+  showSheet(`<h2>${moving ? "Change date" : "Add a missed workout"}</h2>
+    <label class="ask" for="past-date">Date</label>
+    <input type="date" id="past-date" value="${date}" max="${dateKey()}">
+    ${moving ? "" : `<label class="ask" for="past-day">Which workout</label>
+    <select id="past-day">${WEEK.map((d) => `<option value="${d}" ${d === weekdayOf(date) ? "selected" : ""}>${DAY_NAMES[d]}: ${PLAN[d].title}</option>`).join("")}</select>`}
+    <button class="main wide" data-do="${moving ? "move-date" : "open-new-past"}">${moving ? "Move workout" : "Continue"}</button>
+    <button class="wide" data-do="close-sheet">Cancel</button>`);
+}
+
+function pickedDate() {
+  const date = $("#past-date").value;
+  if (date && date <= dateKey()) return date;
+  closeSheet();
+  toast("Pick today or an earlier date.");
+  return null;
+}
+
+function moveWorkout() {
+  const date = pickedDate();
+  if (!date || date === current.date) return closeSheet();
+  closeSheet();
+  catchUp();
+  if (data.workouts[date + "_" + current.day]) {
+    return toast(`You already have a ${DAY_NAMES[current.day]} workout on ${niceDate(date)}.`);
+  }
+  const from = current.date;
+  const move = (to) => {
+    delete data.workouts[current.date + "_" + current.day];
+    current = { ...current, date: to };
+    view = { date: to, day: current.day, open: {}, live: to === dateKey() };
+    saveWorkout();
+    draw();
+  };
+  move(date);
+  toast(`Moved to ${niceDate(date)}`, () => move(from));
+}
+
+function deleteWorkout() {
+  const gone = copy(current);
+  const id = gone.date + "_" + gone.day;
+  const wasPast = !view.live;
+  catchUp();
+  delete data.workouts[id];
+  save();
+  setTimer(null);
+  if (wasPast) {
+    historyTab = "workouts";
+    location.hash = "#history";
+  } else {
+    showWorkout(gone.date, gone.day);
+    draw();
+    scrollTo(0, 0);
+  }
+  toast(wasPast ? `Deleted ${niceDate(gone.date)}` : "Today's workout is fresh again", () => {
+    catchUp();
+    data.workouts[id] = gone;
+    save();
+    current = openWorkout(view.date, view.day);
+    draw();
+  });
 }
 
 function adjust(id, by) {
@@ -868,7 +987,7 @@ const actions = {
   done: (d) => toggleDone(+d.i, +d.s),
   bump: (d) => {
     const item = current.items[d.i];
-    const by = info(item.name).kind === "assist" ? -WEIGHT_STEP : WEIGHT_STEP;
+    const by = info(item.name).kind === "assist" ? -stepOf(item.name) : stepOf(item.name);
     changeWithUndo("Weight updated. Reps are back to the low end.", () => {
       item.bumped = true;
       for (const set of item.sets) { if (set.w !== null) set.w = Math.max(0, set.w + by); set.r = item.lo; }
@@ -894,6 +1013,27 @@ const actions = {
   },
   remove: (d) => { closeSheet(); changeWithUndo("Exercise removed", () => current.items.splice(+d.i, 1)); },
   add: () => showPicker(null),
+  note: (d) => showNote(+d.i),
+  "weight-step": (d) => {
+    catchUp();
+    data.steps[current.items[d.i].name] = +d.n;
+    save();
+    drawWorkout();
+    showMenu(+d.i);
+  },
+  "history-tab": (d) => { historyTab = d.id; draw(); },
+  "add-past": () => showDatePicker(false),
+  "open-new-past": () => {
+    const day = $("#past-day").value;
+    const date = pickedDate();
+    if (!date) return;
+    closeSheet();
+    showWorkout(date, day);
+    location.hash = "#workout";
+  },
+  "change-date": () => showDatePicker(true),
+  "move-date": moveWorkout,
+  "delete-workout": deleteWorkout,
   swap: (d) => showPicker(+d.i),
   pick: (d) => pickExercise(d.name),
   own: (d) => {
@@ -938,8 +1078,15 @@ document.addEventListener("input", (event) => {
   const box = event.target;
   if (box.dataset.f) changeNumber(+box.dataset.i, +box.dataset.s, box.dataset.f, toNumber(box.value, box.dataset.f === "w" ? 2000 : 999));
   if (box.id === "search") drawResults();
+  if (box.id === "note") {
+    catchUp();
+    if (box.value.trim()) data.notes[box.dataset.name] = box.value; else delete data.notes[box.dataset.name];
+    save();
+  }
 });
 document.addEventListener("change", (event) => {
+  // Choosing a date also picks that weekday's workout. You can still change it.
+  if (event.target.id === "past-date" && event.target.value && $("#past-day")) $("#past-day").value = weekdayOf(event.target.value);
   if (event.target.id === "group") { picking.group = event.target.value; $("#search").value = ""; drawResults(); }
   if (event.target.id === "file" && event.target.files[0]) { importBackup(event.target.files[0]); event.target.value = ""; }
 });
@@ -965,7 +1112,15 @@ function draw() {
   updateAwake();
 }
 
-window.addEventListener("hashchange", () => { closeSheet(); draw(); scrollTo(0, 0); });
+window.addEventListener("hashchange", () => {
+  closeSheet();
+  // Leaving an old workout: the Workout tab goes back to today.
+  if (page().name !== "workout" && !view.live) { view = pickStart(); current = openWorkout(view.date, view.day); }
+  draw();
+  scrollTo(0, 0);
+});
+// A note may have changed, so show it on the workout screen.
+$("#sheet").addEventListener("close", () => { if (page().name === "workout" && $("#note")) drawWorkout(); });
 window.addEventListener("resize", () => { if (page().name === "history") draw(); });
 
 // Coming back to the app: if it's a new day, show the new day's workout.

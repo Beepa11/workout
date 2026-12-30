@@ -43,7 +43,7 @@ button:disabled { opacity: .4; }
 .wide { width: 100%; margin-top: 10px; }
 .card > .hint { margin-top: 10px; }
 .danger { color: var(--bad); }
-input, select {
+input, select, textarea {
   min-height: 48px; width: 100%; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px;
   background: var(--back); color: var(--text); font: inherit;
 }
@@ -103,6 +103,11 @@ input, select {
 .empty h2 { color: var(--text); margin-bottom: 6px; }
 .empty .button { margin-top: 16px; }
 
+.mynote { width: 100%; min-height: 48px; justify-content: start; padding: 8px 12px; margin-bottom: 10px; background: none; border: 1px solid var(--line); text-align: left; font-weight: 400; white-space: pre-wrap; overflow-wrap: anywhere; }
+.setcount button { padding: 0 4px; font-size: 15px; }
+.choice + .list, .hint + .wide + .list { margin-top: 12px; }
+.choice + .hint { margin: 12px 4px 0; }
+
 /* Bottom bar: messages, rest timer, tabs */
 #bottom { position: fixed; inset: auto 0 0; z-index: 2; background: var(--card); padding-bottom: env(safe-area-inset-bottom); }
 nav { display: flex; max-width: 560px; margin: 0 auto; border-top: 1px solid var(--line); }
@@ -140,6 +145,8 @@ nav a[aria-current] { color: var(--text); box-shadow: inset 0 3px var(--main); }
 #chart circle { fill: var(--chart); stroke: var(--card); stroke-width: 2; }
 
 /* Pop-ups */
+textarea { padding: 12px; resize: vertical; }
+.ask { display: block; margin: 14px 0 6px; }
 dialog { width: 100%; max-width: 560px; margin: auto auto 0; padding: 20px 16px calc(20px + env(safe-area-inset-bottom)); border: 0; border-radius: 20px 20px 0 0; background: var(--card); color: var(--text); max-height: 92dvh; overflow-y: auto; overscroll-behavior: contain; }
 dialog:focus-visible { outline: 0; }
 dialog::backdrop { background: rgb(0 0 0 / .65); }

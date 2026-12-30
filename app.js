@@ -482,7 +482,10 @@ const PLATES = { lb: [45, 35, 25, 10, 5, 2.5, 1.25], kg: [25, 20, 15, 10, 5, 2.5
 function platesText(e, lb) {
   const w = shown(e.name, lb);
   const bar = takesPlates(e) ? barOf(e) : null;
-  if (bar === null || !w || w < bar) return "";
+  if (bar === null || w === null) return "";
+  // Someone who types 0, or only the plates, forgot the bar.
+  if (w < bar) { const part = e.gear === "Dumbbell" ? "handle" : "bar"; return `Count the ${part} too. Just the ${part} is ${bar} ${unitOf(e.name)}.`; }
+  if (!w) return "";
   const what = bar ? `${bar} ${unitOf(e.name)} ${e.gear === "Dumbbell" ? "handle" : "bar"}` : "";
   if (w === bar) return `Just the ${what}`;
   let left = (w - bar) / 2;
@@ -963,7 +966,7 @@ function toggleDone(i, s) {
     if (workoutFinished()) setTimer(null);
     else if (live && midRound) setTimer(null);
     else if (live && info(item.name).kind !== "cardio") startRest(item.rest, timerId);
-    if (info(item.name).kind === "weight" && info(item.name).gear !== "Band" && set.w === null) toast("No weight on that set");
+    if (info(item.name).kind === "weight" && info(item.name).gear !== "Band" && !set.w) toast("No weight on that set");
   } else if (timer && timer.set === timerId) {
     setTimer(null); // checked by accident
   }

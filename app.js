@@ -2073,8 +2073,8 @@ document.addEventListener("change", (event) => {
   if (event.target.id === "gear") { picking.gear = event.target.value; picking.shown = PAGE; drawResults(); }
   if (event.target.id === "file" && event.target.files[0]) { importBackup(event.target.files[0]); event.target.value = ""; }
 });
-// Tapping a number selects it, so typing replaces it.
-document.addEventListener("focusin", (event) => { if (event.target.tagName === "INPUT" && (event.target.dataset.f || event.target.id === "bar")) event.target.select(); });
+// Tapping a number or the search box selects what's in it, so typing replaces it.
+document.addEventListener("focusin", (event) => { if (event.target.tagName === "INPUT" && (event.target.dataset.f || ["bar", "search"].includes(event.target.id))) event.target.select(); });
 
 function page() {
   const [name, ...rest] = location.hash.slice(1).split("/");

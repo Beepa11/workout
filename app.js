@@ -1,6 +1,6 @@
 // WORKOUT LOGGER
 // Sections: 1 helpers, 2 saved data, 3 workouts, 4 rest timer, 5 screen awake,
-//           6 workout screen, 7 history, 8 settings and backup, 9 pop-ups, 10 taps
+//           6 workout screen, 7 history, 8 settings and backup, 8B my split, 9 pop-ups, 10 taps
 
 // ---------------------------------------------------------------- 1 HELPERS
 
@@ -45,7 +45,7 @@ function toNumber(value, max) {
 // Everything lives in this phone's browser storage under one name.
 
 const SAVE_NAME = "workout-logger";
-const emptyData = () => ({ version: 1, workouts: {}, plan: {}, custom: [], notes: {}, steps: {}, theme: "light", rest: 90, lastExport: null, remindAfter: null });
+const emptyData = () => ({ version: 2, workouts: {}, plan: {}, titles: {}, inOrder: false, custom: [], notes: {}, steps: {}, theme: "light", rest: 90, lastExport: null, remindAfter: null });
 let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
 let data = loadData();
 
@@ -74,12 +74,27 @@ function save() {
   }
 }
 
+// Turns a ready-made split from plan.js into the form the app saves.
+function splitToPlan(split) {
+  const plan = {}, titles = {};
+  for (const day of WEEK) {
+    const from = split && split.days[day];
+    plan[day] = from ? from.list.map(([name, sets, lo, hi, rest]) => ({ name, sets, lo, hi, rest })) : [];
+    if (from) titles[day] = from.title;
+  }
+  return { plan, titles };
+}
+
 // Checks data from storage or a backup file and keeps only what makes sense.
 function cleanData(raw) {
   if (!raw || typeof raw !== "object" || !raw.workouts || typeof raw.workouts !== "object") {
     throw new Error("Not a workout backup");
   }
   const clean = emptyData();
+  // Before version 2 everyone had the first split unless they changed a day. Keep it for them.
+  const old = (raw.version || 1) < 2 ? splitToPlan(SPLITS[0]) : null;
+  if (old) Object.assign(clean, old);
+  const title = (x) => (typeof x === "string" ? x.trim().slice(0, 30) : "");
   const list = (x) => (Array.isArray(x) ? x : []);
   const time = (x) => (Number.isFinite(x) ? x : null);
   const cleanItem = (item) => ({
@@ -94,6 +109,7 @@ function cleanData(raw) {
       date: w.date,
       day: w.day,
       updated: time(w.updated) ?? 0,
+      title: title(w.title) || (old && old.titles[w.day]) || "",
       items: list(w.items).filter((i) => i && i.name).map((i) => ({
         ...cleanItem(i),
         bumped: Boolean(i.bumped),
@@ -108,9 +124,12 @@ function cleanData(raw) {
       clean.plan[day] = raw.plan[day].filter((i) => i && i.name).map((i) => ({ ...cleanItem(i), sets: toNumber(i.sets, 20) || 1 }));
     }
   }
+  if (raw.titles) for (const day of WEEK) if (title(raw.titles[day])) clean.titles[day] = title(raw.titles[day]);
+  clean.inOrder = Boolean(raw.inOrder);
   clean.custom = list(raw.custom).filter((c) => c && c.name).map((c) => ({
     name: String(c.name).slice(0, 80),
     kind: ["weight", "body", "assist", "time", "cardio"].includes(c.kind) ? c.kind : "weight",
+    ...(c.hidden ? { hidden: true } : {}), // removed from the list, but old workouts still use it
   }));
   // Notes and weight jumps are stored by exercise name.
   for (const [name, note] of Object.entries(raw.notes || {})) {
@@ -128,15 +147,44 @@ function cleanData(raw) {
 
 // --------------------------------------------------------------- 3 WORKOUTS
 
+const LIBRARY_BY_NAME = new Map(LIBRARY.map((e) => [e.name, e]));
+const asExercise = (c) => ({ ...c, group: "My exercises", gear: "Added by you", each: false });
+
+// Everything you can pick. If you added one that is also in the library, yours is the one that counts.
 function allExercises() {
-  return [...data.custom.map((c) => ({ ...c, group: "My exercises", gear: "Added by you", each: false })), ...LIBRARY];
+  const mine = data.custom.filter((c) => !c.hidden);
+  const taken = new Set(mine.map((c) => c.name.toLowerCase()));
+  return [...mine.map(asExercise), ...LIBRARY.filter((e) => !taken.has(e.name.toLowerCase()))];
 }
 function info(name) {
-  return allExercises().find((e) => e.name === name) || { name, group: "Other", gear: "", kind: "weight", each: false };
+  const mine = data.custom.find((c) => c.name === name);
+  return mine ? asExercise(mine) : LIBRARY_BY_NAME.get(name) || { name, group: "Other", gear: "", kind: "weight", each: false };
+}
+// Stretches only count seconds or reps. No weight, no reps left, no "time to go up".
+const isStretch = (e) => e.group === "Stretching and mobility";
+const isSimple = (e) => e.kind === "cardio" || isStretch(e);
+
+// Your split: a list of exercises and a name for each day of the week. Starts empty.
+const planFor = (day) => data.plan[day] || [];
+const titleOf = (day) => data.titles[day] || (planFor(day).length ? "Workout" : "Rest day");
+const plannedDays = () => WEEK.filter((day) => planFor(day).length);
+const hasPlan = () => plannedDays().length > 0;
+
+// Two kinds of schedule. Fixed days: Monday's workout is always on Monday.
+// In order: Day 1, Day 2, Day 3 and so on, whatever day you train. Skipping a day skips nothing.
+function dayName(day) {
+  if (!data.inOrder) return DAY_NAMES[day];
+  const n = plannedDays().indexOf(day);
+  return n < 0 ? "Unused day" : "Day " + (n + 1);
 }
 
-function planFor(day) {
-  return data.plan[day] || PLAN[day].list.map(([name, sets, lo, hi, rest]) => ({ name, sets, lo, hi, rest }));
+// Which workout belongs to this date?
+function dayFor(date) {
+  const days = plannedDays();
+  if (!data.inOrder || !days.length) return weekdayOf(date);
+  const last = workoutsDone().filter((w) => w.date < date).pop();
+  if (!last) return days[0];
+  return days.find((d) => WEEK.indexOf(d) > WEEK.indexOf(last.day)) || days[0];
 }
 
 // What we are looking at on the workout screen.
@@ -155,18 +203,18 @@ function pickStart() {
     .filter((w) => w.items.some((i) => i.sets.some((s) => s.done)))
     .filter((w) => w.date === today || (w.date === lateNightDate() && Date.now() - w.updated < 3 * 60 * 60 * 1000))
     .sort((a, b) => b.updated - a.updated)[0];
-  return recent ? { date: recent.date, day: recent.day, open: {}, live: true } : { date: today, day: weekdayOf(today), open: {}, live: true };
+  return recent ? { date: recent.date, day: recent.day, open: {}, live: true } : { date: today, day: dayFor(today), open: {}, live: true };
 }
 
 function openWorkout(date, day) {
   const id = date + "_" + day;
   if (data.workouts[id]) return data.workouts[id];
   // Not started yet: build it from the plan. It is stored once you change something.
-  return { date, day, updated: 0, items: planFor(day).map((p) => newItem(p, date, day)) };
+  return { date, day, updated: 0, title: titleOf(day), items: planFor(day).map((p) => newItem(p, date, day)) };
 }
 
 // How many pounds one tap adds for this exercise.
-const stepOf = (name) => data.steps[name] || (SMALL_STEP_EXERCISES.includes(name) ? 2.5 : 5);
+const stepOf = (name) => data.steps[name] || (SMALL_STEPS.test(name) && !/machine/i.test(name) ? 2.5 : 5);
 
 // If the app is also open in a Chrome tab, start from whatever that copy saved,
 // so an old copy can never wipe newer workouts.
@@ -174,11 +222,16 @@ function catchUp() {
   if (localStorage.getItem(SAVE_NAME) !== lastSaved) data = loadData();
 }
 
-function saveWorkout() {
-  // Undo would also wipe this newer change, so stop offering it.
+// Undo would also wipe any newer change, so stop offering it.
+function dropUndo() {
   if (undoAction) { undoAction = null; $("#toast").hidden = true; }
+}
+
+function saveWorkout() {
+  dropUndo();
   catchUp();
   current.updated = Date.now();
+  if (view.live) current.title = titleOf(current.day);
   data.workouts[current.date + "_" + current.day] = current;
   if (save() && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
@@ -214,16 +267,19 @@ function newItem(p, date, day) {
 }
 
 function defaultsFor(name) {
-  const kind = info(name).kind;
+  const { kind, group } = info(name);
   if (kind === "cardio") return { name, sets: 1, lo: 20, hi: 20, rest: data.rest };
+  if (group === "Stretching and mobility") return { name, sets: 2, lo: kind === "time" ? 30 : 10, hi: kind === "time" ? 30 : 10, rest: 0 };
   if (kind === "time") return { name, sets: 3, lo: 30, hi: 45, rest: data.rest };
+  if (group === "Olympic and power") return { name, sets: 4, lo: 3, hi: 5, rest: data.rest };
+  if (group === "Plyometrics") return { name, sets: 3, lo: 5, hi: 8, rest: data.rest };
   return { name, sets: 3, lo: 8, hi: 12, rest: data.rest };
 }
 
 // The "add weight" rule: every set reached the top reps with 1 or more left.
 // Returns "up", "ask" (reps left were not filled in) or null.
 function progress(item) {
-  if (info(item.name).kind === "cardio" || !item.sets.length) return null;
+  if (isSimple(info(item.name)) || !item.sets.length) return null;
   if (!item.sets.every((s) => s.done && s.r !== null && s.r >= item.hi)) return null;
   if (item.sets.some((s) => s.rir === 0)) return null;
   return item.sets.some((s) => s.rir === null) ? "ask" : "up";
@@ -232,7 +288,12 @@ function progress(item) {
 function harderText(name, when) {
   const e = info(name);
   if (e.kind === "assist") return `Use ${stepOf(name)} lb less help ${when}.`;
-  if (e.kind === "body") return HARDER_TIPS[name] || "Add a little weight, or pick a harder version.";
+  if (HARDER_TIPS[name]) return HARDER_TIPS[name];
+  if (/negatives/i.test(name)) return "Lower more slowly.";
+  if (/^foot-assisted/i.test(name)) return "Use less help from your feet.";
+  if (/^band-assisted/i.test(name)) return "Switch to a lighter band.";
+  if (e.gear === "Band") return "Use a stronger band, or stand farther away.";
+  if (e.kind === "body") return "Add a little weight, or pick a harder version.";
   if (e.kind === "time") return `Add weight or hold longer ${when}.`;
   return `Add ${stepOf(name)} lb ${when}.`;
 }
@@ -246,7 +307,7 @@ function setText(e, s) {
   const amount = e.kind === "time" ? reps + " sec" : reps;
   if (e.kind === "assist") return `${s.w ?? "–"} lb help × ${amount}`;
   if (!s.w) {
-    if (e.kind === "weight") return `– lb × ${amount}`;
+    if (e.kind === "weight" && e.gear !== "Band") return `– lb × ${amount}`;
     return e.kind === "time" ? amount : plural(reps, "rep");
   }
   return `${e.kind === "weight" ? "" : "+"}${s.w} lb × ${amount}`;
@@ -354,10 +415,12 @@ function drawWorkout() {
   const sets = current.items.flatMap((i) => i.sets);
   const done = sets.filter((s) => s.done).length;
 
-  const days = WEEK.map((day) => `
+  const next = dayFor(today);
+  const strip = data.inOrder && hasPlan() ? plannedDays() : WEEK;
+  const days = strip.map((day) => `
     <button class="day ${day === current.day ? "on" : ""}" data-do="day" data-day="${day}"
-      aria-pressed="${day === current.day}" aria-label="${DAY_NAMES[day]}${day === weekdayOf(today) ? ", today" : ""}">
-      ${DAY_NAMES[day].slice(0, 3)}${day === weekdayOf(today) ? "<i></i>" : ""}
+      aria-pressed="${day === current.day}" aria-label="${dayName(day)}${day === next ? ", today" : ""}">
+      ${data.inOrder && hasPlan() ? plannedDays().indexOf(day) + 1 : DAY_NAMES[day].slice(0, 3)}${day === next ? "<i></i>" : ""}
     </button>`).join("");
 
   $("#screen").innerHTML = `
@@ -367,17 +430,20 @@ function drawWorkout() {
          ${isSaved() ? `<button data-do="change-date">Change date</button>` : ""}</div></div>`
       : `<div class="days">${days}</div>`}
     <header class="top">
-      <div><h1>${DAY_NAMES[current.day]}</h1><p>${PLAN[current.day].title}</p></div>
+      <div><h1>${dayName(current.day)}</h1><p>${esc(isPast ? current.title : titleOf(current.day))}</p></div>
       ${sets.length ? `<p class="count"><b>${done}</b> of ${sets.length}<br>sets done</p>` : ""}
     </header>
     ${isPast ? "" : installNote() + backupNote()}
     ${current.items.length ? current.items.map((_, i) => cardHtml(i)).join("")
-      : `<div class="empty"><h2>Nothing planned</h2><p>Rest up, pick another day above, or add an exercise.</p></div>`}
+      : hasPlan() || isPast ? `<div class="empty"><h2>Nothing planned</h2><p>Rest up, pick another day above, or add an exercise.</p></div>`
+      : `<div class="empty"><h2>No split yet</h2><p>Pick a ready-made one, build your own, or just add exercises as you go.</p>
+         <button class="main wide" data-do="splits">Ready-made splits</button><a class="button wide" href="#plan">Build my own</a></div>`}
     ${workoutFinished() ? finishedHtml() : ""}
-    <button class="wide" data-do="add">Add exercise</button>
+    <button class="wide" data-do="add">Add exercises</button>
+    ${!isPast && hasPlan() ? `<a class="button wide" href="#plan/${current.day}">Edit my split</a>` : ""}
     ${!isPast && current.items.length && changedFromPlan()
       ? `<div class="note"><p>You changed this workout. The changes are only for today unless you keep them.</p>
-         <button data-do="keep-plan">Use this every ${DAY_NAMES[current.day]}</button></div>` : ""}
+         <button data-do="keep-plan">${data.inOrder ? "Always use this for" : "Use this every"} ${dayName(current.day)}</button></div>` : ""}
     ${isSaved() ? `<button class="wide danger" data-do="delete-workout">${isPast ? "Delete this workout" : "Start today over"}</button>` : ""}`;
   updateAwake();
 }
@@ -439,7 +505,7 @@ function setHtml(i, s, e, last) {
   const label = e.kind === "cardio" ? "Time" : "Set " + (s + 1);
 
   if (openSet(item, i) !== s) {
-    const missing = set.done && set.rir === null && e.kind !== "cardio";
+    const missing = set.done && set.rir === null && !isSimple(e);
     return `<div class="set ${set.done ? "done" : ""}">
       <button class="summary" data-do="open" ${at} aria-label="Edit ${label}">
         <span class="n">${label}</span>
@@ -460,12 +526,12 @@ function setHtml(i, s, e, last) {
 
   return `<div class="set open ${set.done ? "done" : ""}">
     <button class="openhead" data-do="close" ${at}><b>${label}</b><span>${lastText}</span></button>
-    <div class="steppers ${e.kind === "cardio" ? "one" : ""}">
-      ${e.kind === "cardio" ? "" : stepper("w", weightName, set.w, "decimal")}
+    <div class="steppers ${isSimple(e) ? "one" : ""}">
+      ${isSimple(e) ? "" : stepper("w", weightName, set.w, "decimal")}
       ${stepper("r", { time: "seconds", cardio: "minutes" }[e.kind] || "reps", set.r, "numeric")}
     </div>
     <div class="finish">
-      ${e.kind === "cardio" ? "" : `<div class="rir" role="group" aria-label="Reps left in the tank"><span>${e.kind === "time" ? "Effort left (0 = none)" : "Reps left in the tank"}</span>
+      ${isSimple(e) ? "" : `<div class="rir" role="group" aria-label="Reps left in the tank"><span>${e.kind === "time" ? "Effort left (0 = none)" : "Reps left in the tank"}</span>
         ${[0, 1, 2, 3].map((n) => `<button data-do="rir" data-n="${n}" ${at} aria-pressed="${set.rir === n}">${n === 3 ? "3+" : n}</button>`).join("")}</div>`}
       <button class="donebtn" data-do="done" ${at} role="checkbox" aria-checked="${set.done}"><i>${set.done ? "✓" : ""}</i>Done</button>
     </div>
@@ -518,6 +584,7 @@ function stepNumber(button) {
 
 function toggleDone(i, s) {
   const item = current.items[i];
+  const timerId = item.name + "-" + s; // by name, so it still matches if you reorder exercises
   const set = item.sets[s];
   // No rest timer when you are only fixing an old workout.
   const live = current.date === dateKey() || current.date === lateNightDate();
@@ -526,9 +593,9 @@ function toggleDone(i, s) {
   saveWorkout();
   if (set.done) {
     if (workoutFinished()) setTimer(null);
-    else if (live && info(item.name).kind !== "cardio") startRest(item.rest, i + "-" + s);
-    if (info(item.name).kind === "weight" && set.w === null) toast("Saved without a weight. Tap the set to add one.");
-  } else if (timer && timer.set === i + "-" + s) {
+    else if (live && info(item.name).kind !== "cardio") startRest(item.rest, timerId);
+    if (info(item.name).kind === "weight" && info(item.name).gear !== "Band" && set.w === null) toast("Saved without a weight. Tap the set to add one.");
+  } else if (timer && timer.set === timerId) {
     setTimer(null); // checked by accident
   }
   drawWorkout();
@@ -542,6 +609,7 @@ function showWorkout(date, day) {
 // Remembers the workout, makes a change, and offers Undo.
 function changeWithUndo(message, change) {
   const before = copy(current);
+  const wasSaved = isSaved();
   change();
   view.open = {};
   saveWorkout();
@@ -550,6 +618,8 @@ function changeWithUndo(message, change) {
     current = before;
     view = { ...view, date: before.date, day: before.day, open: {} };
     saveWorkout();
+    // It was untouched before, so don't leave an empty workout in the history.
+    if (!wasSaved) { delete data.workouts[before.date + "_" + before.day]; save(); }
     draw();
   });
 }
@@ -601,7 +671,7 @@ function workoutListHtml() {
     <div class="list">${all.map((w) => {
       const sets = w.items.flatMap((i) => i.sets);
       return `<button data-do="open-past" data-date="${w.date}" data-day="${w.day}"><b>${niceDate(w.date)}</b>
-        <small>${DAY_NAMES[w.day]} workout · ${sets.filter((x) => x.done).length} of ${plural(sets.length, "set")} done</small></button>`;
+        <small>${esc(w.title || dayName(w.day) + " workout")} · ${sets.filter((x) => x.done).length} of ${plural(sets.length, "set")} done</small></button>`;
     }).join("")}</div>`;
 }
 
@@ -741,9 +811,14 @@ function installNote() {
 }
 
 function drawSettings() {
+  const mine = data.custom.filter((c) => !c.hidden);
   const done = workoutsDone();
   $("#screen").innerHTML = `<header class="top"><h1>Settings</h1></header>
     ${installNote()}
+    <section class="card"><h2>My split</h2>
+      <p>${hasPlan() ? WEEK.filter((d) => planFor(d).length).map((d) => `${data.inOrder ? dayName(d) : DAY_NAMES[d].slice(0, 3)}: ${esc(titleOf(d))}`).join("<br>") : "No split yet."}</p>
+      <a class="button wide" href="#plan">Edit my split</a>
+    </section>
     <section class="card"><h2>Backup</h2>
       <p>Your workouts are stored only on this phone. ${plural(done.length, "workout")} saved. ${data.lastExport ? "Last backup: " + niceDate(dateKey(new Date(data.lastExport))) + "." : "No backup yet."}</p>
       <button class="main wide" data-do="export">Export backup</button>
@@ -758,16 +833,17 @@ function drawSettings() {
       <p>Each exercise has its own rest time. Change it from the ••• button on the exercise.</p>
       ${bigStepper("default-rest", clock(data.rest))}
     </section>
-    <section class="card"><h2>Weekly plan</h2>
-      <p>${Object.keys(data.plan).length ? "You've changed: " + WEEK.filter((d) => data.plan[d]).map((d) => DAY_NAMES[d]).join(", ") + "." : "You're using the original plan."}</p>
-      ${Object.keys(data.plan).length ? `<button class="wide" data-do="reset-plan">Go back to the original plan</button>` : `<p class="hint">Change a workout, then tap "Use this every…" at the bottom of it.</p>`}
-    </section>
+    ${mine.length ? `<section class="card"><h2>Exercises you added</h2>
+      <p>Removing one takes it off the list. Your past workouts keep it.</p>
+      ${mine.map((c) => `<div class="line"><span>${esc(c.name)}</span><button data-do="hide-own" data-name="${esc(c.name)}" aria-label="Remove ${esc(c.name)}">Remove</button></div>`).join("")}
+    </section>` : ""}
     <p class="hint">Theme and font: Aseprite Default Theme by David Capello, Ilija Melentijevic and Nicolas Desilets, and Aseprite Font by David Capello. Changed for this app. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>`;
 }
 
 const bigStepper = (id, value) => `<div class="big"><button data-do="adjust" data-id="${id}" data-by="-1" aria-label="Less">−</button><b>${value}</b><button data-do="adjust" data-id="${id}" data-by="1" aria-label="More">+</button></div>`;
 
 function exportBackup() {
+  catchUp();
   const before = [data.lastExport, data.remindAfter];
   data.lastExport = Date.now();
   data.remindAfter = null;
@@ -813,6 +889,132 @@ function restart() {
   draw();
 }
 
+// ------------------------------------------------------------- 8B MY SPLIT
+// #plan shows the week. #plan/mon edits Monday.
+
+const GRIP = `<span class="grip" aria-hidden="true"><i></i></span>`;
+const planLine = (p) => {
+  const e = info(p.name);
+  const range = p.lo === p.hi ? p.lo : p.lo + "–" + p.hi;
+  return e.kind === "cardio" ? `${range} min` : `${p.sets} × ${range}${e.kind === "time" ? " sec" : ""}`;
+};
+
+function drawPlan(day) {
+  if (!WEEK.includes(day)) {
+    $("#screen").innerHTML = `<a class="back" href="#settings">‹ Settings</a>
+      <header class="top"><h1>My split</h1></header>
+      <button class="main wide" data-do="splits">Ready-made splits</button>
+      <p class="hint">Or tap a day to build your own. Drag the lines to move a day.</p>
+      <div class="list week" data-sort="week">${WEEK.map((d) => `<div class="sort" data-id="${d}"><a href="#plan/${d}"><b>${dayName(d)}${planFor(d).length || !data.inOrder ? ": " + esc(titleOf(d)) : ""}</b>
+        <small>${planFor(d).length ? plural(planFor(d).length, "exercise") : "Tap to add exercises"}</small></a>${GRIP}</div>`).join("")}</div>
+      <section class="card"><h2>Schedule</h2>
+        <div class="choice">${[[false, "Fixed days"], [true, "In order"]].map(([on, label]) => `<button data-do="schedule" data-on="${on ? 1 : ""}" aria-pressed="${data.inOrder === on}">${label}</button>`).join("")}</div>
+        <p class="hint">${data.inOrder ? "The app opens the next workout in line, whatever day it is. Miss a day and nothing is skipped." : "Each workout stays on its weekday, even if you miss one."}</p>
+      </section>`;
+    return;
+  }
+  const list = planFor(day);
+  const others = WEEK.filter((d) => d !== day && planFor(d).length);
+  $("#screen").innerHTML = `<a class="back" href="#plan">‹ My split</a>
+    <header class="top"><h1>${dayName(day)}</h1></header>
+    <section class="card"><label for="day-title">Name of this day</label>
+      <input id="day-title" data-day="${day}" maxlength="30" autocomplete="off" placeholder="${titleOf(day) === "Rest day" ? "Rest day" : "Workout"}" value="${esc(data.titles[day] || "")}">
+    </section>
+    <div class="list" data-sort="${day}">${list.map((p, i) => `<div class="sort" data-id="${i}"><button data-do="plan-item" data-day="${day}" data-i="${i}"><b>${esc(p.name)}</b>
+      <small>${planLine(p)} · rest ${clock(p.rest)}</small></button>${GRIP}</div>`).join("")}</div>
+    <button class="main wide" data-do="plan-add" data-day="${day}">Add exercises</button>
+    ${others.length ? `<span class="pop wide"><select id="copy-day" data-day="${day}" aria-label="Copy another day"><option value="">Copy another day here</option>
+      ${others.map((d) => `<option value="${d}">${dayName(d)}: ${esc(titleOf(d))}</option>`).join("")}</select></span>` : ""}
+    ${list.length ? `<button class="wide danger" data-do="plan-clear" data-day="${day}">${data.inOrder ? "Clear this day" : "Make it a rest day"}</button>` : ""}`;
+}
+
+// Drag a row by its grip. The other rows step aside as you go.
+let drag = null;
+document.addEventListener("pointerdown", (event) => {
+  const grip = event.target.closest(".grip");
+  if (!grip) return;
+  drag = { row: grip.parentElement, list: grip.closest("[data-sort]"), moved: false };
+  drag.row.classList.add("dragging");
+});
+document.addEventListener("pointermove", (event) => {
+  if (!drag) return;
+  const { row, list } = drag;
+  const y = event.clientY;
+  if (y < 40) scrollBy(0, -4);
+  if (y > innerHeight - 60) scrollBy(0, 4);
+  const middle = (el) => { const box = el.getBoundingClientRect(); return box.top + box.height / 2; };
+  // Move the neighbors, never the held row, so the phone keeps following your finger.
+  while (row.previousElementSibling && y < middle(row.previousElementSibling)) { row.after(row.previousElementSibling); drag.moved = true; }
+  while (row.nextElementSibling && y > middle(row.nextElementSibling)) { row.before(row.nextElementSibling); drag.moved = true; }
+});
+function endDrag(event) {
+  if (!drag) return;
+  const { row, list, moved } = drag;
+  drag = null;
+  row.classList.remove("dragging");
+  if (event.type === "pointercancel") return draw();
+  if (!moved || !list.isConnected) return;
+  const ids = [...list.children].map((el) => el.dataset.id);
+  const day = list.dataset.sort;
+  if (day !== "week") return changePlan(() => { data.plan[day] = ids.map((i) => data.plan[day][i]); }, "Order changed");
+  changePlan(() => {
+    const { plan, titles } = copy({ plan: data.plan, titles: data.titles });
+    data.titles = {};
+    ids.forEach((from, n) => { data.plan[WEEK[n]] = plan[from]; if (titles[from]) data.titles[WEEK[n]] = titles[from]; });
+  }, "Days moved");
+}
+document.addEventListener("pointerup", endDrag);
+document.addEventListener("pointercancel", endDrag);
+
+// Makes a change to the split and saves it. With a message, it also offers Undo.
+function changePlan(change, message) {
+  dropUndo();
+  catchUp();
+  const before = copy({ plan: data.plan, titles: data.titles });
+  for (const day of WEEK) data.plan[day] = planFor(day);
+  change();
+  save();
+  refreshToday();
+  draw();
+  if (message) toast(message, () => { catchUp(); Object.assign(data, before); save(); refreshToday(); draw(); });
+}
+
+// Rebuild the open workout from the new split, unless you already started it.
+function refreshToday() {
+  const id = current.date + "_" + current.day;
+  if (view.live && !current.items.some((i) => i.sets.some((s) => s.done)) && data.workouts[id]) { delete data.workouts[id]; save(); }
+  if (view.live && !data.workouts[id]) view = pickStart();
+  current = openWorkout(view.date, view.day);
+  view.open = {};
+}
+
+function showSplits() {
+  showSheet(`<div class="line"><h2>Ready-made splits</h2><button data-do="close-sheet">Cancel</button></div>
+    <p>A starting point. You can change everything after.</p>
+    <div class="list">${SPLITS.map((s, n) => `<button data-do="use-split" data-n="${n}"><b>${esc(s.name)}</b><small>${esc(s.about)}</small></button>`).join("")}
+    <button data-do="use-split" data-n="-1"><b>Empty week</b><small>Clear it and start from nothing.</small></button></div>`, true);
+}
+
+function useSplit(n) {
+  closeSheet();
+  changePlan(() => Object.assign(data, splitToPlan(SPLITS[n])), n < 0 ? "Your week is empty" : `Loaded ${SPLITS[n].name}`);
+}
+
+function showPlanItem(day, i) {
+  const list = planFor(day);
+  const p = list[i];
+  const e = info(p.name);
+  const at = `data-day="${day}" data-i="${i}"`;
+  const line = (label, what, value) => `<div class="line"><span>${label}</span>${bigStepper(`${what}-${i}-${day}`, value)}</div>`;
+  showSheet(`<h2>${esc(p.name)}</h2>
+    ${line("Sets", "sets", p.sets)}${line("Lowest " + repWord(e), "lo", p.lo)}${line("Top " + repWord(e), "hi", p.hi)}${line("Rest", "rest", clock(p.rest))}
+    <div class="row"><button data-do="plan-move" ${at} data-by="-1" ${i === 0 ? "disabled" : ""}>Move up</button>
+      <button data-do="plan-move" ${at} data-by="1" ${i === list.length - 1 ? "disabled" : ""}>Move down</button></div>
+    <button class="wide" data-do="plan-swap" ${at}>Swap exercise</button>
+    <button class="wide danger" data-do="plan-remove" ${at}>Remove exercise</button>
+    <button class="main wide" data-do="close-sheet">Done</button>`);
+}
+
 // ---------------------------------------------------------------- 9 POP-UPS
 
 let toastTimer;
@@ -849,7 +1051,7 @@ function showMenu(i) {
     <div class="line"><span>Lowest ${unit}</span>${bigStepper("lo-" + i, item.lo)}</div>
     <div class="line"><span>Top ${unit}</span>${bigStepper("hi-" + i, item.hi)}</div>
     <div class="line"><span>Rest</span>${bigStepper("rest-" + i, clock(item.rest))}</div>
-    ${info(item.name).kind === "cardio" ? "" : `<p class="ask">Weight jump, in pounds</p>
+    ${isSimple(info(item.name)) ? "" : `<p class="ask">Weight jump, in pounds</p>
     <div class="choice">${WEIGHT_STEPS.map((n) => `<button data-do="weight-step" data-i="${i}" data-n="${n}" aria-pressed="${stepOf(item.name) === n}">${n}</button>`).join("")}</div>`}
     <button class="wide" data-do="note" data-i="${i}">${data.notes[item.name] ? "Edit note" : "Add note"}</button>
     <button class="wide danger" data-do="remove" data-i="${i}">Remove exercise</button>
@@ -871,7 +1073,7 @@ function showDatePicker(moving) {
     <label class="ask" for="past-date">Date</label>
     <input type="date" id="past-date" value="${date}" max="${dateKey()}">
     ${moving ? "" : `<label class="ask" for="past-day">Which workout</label>
-    <select id="past-day">${WEEK.map((d) => `<option value="${d}" ${d === weekdayOf(date) ? "selected" : ""}>${DAY_NAMES[d]}: ${PLAN[d].title}</option>`).join("")}</select>`}
+    <span class="pop"><select id="past-day">${WEEK.map((d) => `<option value="${d}" ${d === dayFor(date) ? "selected" : ""}>${dayName(d)}: ${esc(titleOf(d))}</option>`).join("")}</select></span>`}
     <button class="main wide" data-do="${moving ? "move-date" : "open-new-past"}">${moving ? "Move workout" : "Continue"}</button>
     <button class="wide" data-do="close-sheet">Cancel</button>`);
 }
@@ -890,7 +1092,7 @@ function moveWorkout() {
   closeSheet();
   catchUp();
   if (data.workouts[date + "_" + current.day]) {
-    return toast(`You already have a ${DAY_NAMES[current.day]} workout on ${niceDate(date)}.`);
+    return toast(`You already have a ${dayName(current.day)} workout on ${niceDate(date)}.`);
   }
   const from = current.date;
   const move = (to) => {
@@ -911,7 +1113,7 @@ function deleteWorkout() {
   catchUp();
   delete data.workouts[id];
   save();
-  setTimer(null);
+  if (!wasPast) setTimer(null);
   if (wasPast) {
     historyTab = "workouts";
     location.hash = "#history";
@@ -931,53 +1133,141 @@ function deleteWorkout() {
 
 function adjust(id, by) {
   if (id === "default-rest") {
+    catchUp();
     data.rest = Math.min(600, Math.max(0, data.rest + by * 15));
     save();
     return drawSettings();
   }
-  const [what, i] = id.split("-");
-  const item = current.items[i];
-  const step = ["time", "cardio"].includes(info(item.name).kind) ? 5 : 1;
-  if (what === "rest") item.rest = Math.min(600, Math.max(0, item.rest + by * 15));
-  if (what === "lo") { item.lo = Math.max(1, item.lo + by * step); item.hi = Math.max(item.lo, item.hi); }
-  if (what === "hi") { item.hi = Math.max(1, item.hi + by * step); item.lo = Math.min(item.lo, item.hi); }
+  const [what, i, day] = id.split("-");
+  if (day) {
+    changePlan(() => {
+      const item = data.plan[day][i];
+      if (what === "sets") item.sets = Math.min(20, Math.max(1, item.sets + by));
+      else adjustItem(item, what, by);
+    });
+    return showPlanItem(day, +i);
+  }
+  adjustItem(current.items[i], what, by);
   saveWorkout();
   drawWorkout();
   showMenu(+i);
 }
 
-let picking = null; // { swap: number or null, group }
+function adjustItem(item, what, by) {
+  const step = ["time", "cardio"].includes(info(item.name).kind) ? 5 : 1;
+  if (what === "rest") item.rest = Math.min(600, Math.max(0, item.rest + by * 15));
+  if (what === "lo") { item.lo = Math.max(1, item.lo + by * step); item.hi = Math.max(item.lo, item.hi); }
+  if (what === "hi") { item.hi = Math.max(1, item.hi + by * step); item.lo = Math.min(item.lo, item.hi); }
+}
+
+const PAGE = 40; // how many results to show at a time, so the list stays quick
+let picking = null; // what the open list is showing, and "choose": what to do with the pick
+
+const optionsHtml = (names, on) => names.map((n) => `<option ${n === on ? "selected" : ""}>${esc(n)}</option>`).join("");
+// "Push-ups" and "push up" should both find "Push-up".
+const squash = (text) => text.toLowerCase().replace(/[^a-z0-9.]/g, "");
+
+// For the open workout: add an exercise, or swap number "swap".
 function showPicker(swap) {
-  picking = { swap, group: swap === null ? "All" : info(current.items[swap].name).group };
-  const groups = ["All", ...new Set(allExercises().map((e) => e.group))];
-  if (!groups.includes(picking.group)) picking.group = "All";
+  pickFrom("Add exercises", swap === null ? null : current.items[swap].name, (names) => {
+    if (swap !== null) return swapExercise(swap, names[0]);
+    const first = current.items.length;
+    changeWithUndo(names.length > 1 ? `Added ${names.length} exercises` : `Added ${names[0]}`, () => {
+      for (const name of names) current.items.push(newItem(defaultsFor(name), current.date, current.day));
+    });
+    document.querySelector(`[data-card="${first}"]`).scrollIntoView({ block: "center" });
+  });
+}
+
+// Shows the exercise list. Tick as many as you like, then tap Add.
+// With oldName it is a swap: one tap picks, and similar exercises come first.
+function pickFrom(title, oldName, choose) {
+  const all = allExercises();
+  const old = oldName ? info(oldName) : null;
+  const used = {}; // the last date you did each exercise
+  for (const w of Object.values(data.workouts)) {
+    for (const i of w.items) if (i.sets.some((s) => s.done) && w.date > (used[i.name] || "")) used[i.name] = w.date;
+  }
+  const oldWords = old ? old.name.toLowerCase().split(/[ -]/) : [];
+  picking = {
+    choose, shown: PAGE, many: !old, ticked: [], gear: "Any equipment",
+    group: old && all.some((e) => e.group === old.group) ? old.group : "All muscles",
+    list: all.map((e) => ({
+      ...e, used: used[e.name] || "",
+      find: squash(e.name),
+      findAll: squash(e.name.replace(/^(One|1)-arm| 1-arm/, "$& single-arm")) + " " + squash(e.group) + " " + squash(e.gear),
+      alike: e.name.toLowerCase().split(/[ -]/).filter((w) => oldWords.includes(w)).length,
+    })).filter((e) => !old || e.name !== old.name),
+  };
+  // Name the common equipment. Everything rare goes under "Other".
+  const count = {};
+  all.forEach((e) => { count[e.gear] = (count[e.gear] || 0) + 1; });
+  picking.gears = Object.keys(count).filter((g) => count[g] >= 15).sort();
+  if (count["Added by you"]) picking.gears = picking.gears.filter((g) => g !== "Added by you");
   showSheet(`<div class="pickhead">
-      <div class="line"><h2>${swap === null ? "Add exercise" : "Swap " + esc(current.items[swap].name)}</h2><button data-do="close-sheet">Cancel</button></div>
-      <input id="search" type="search" placeholder="Search ${allExercises().length} exercises" aria-label="Search exercises" autocomplete="off">
-      <select id="group" aria-label="Muscle group">${groups.map((g) => `<option ${g === picking.group ? "selected" : ""}>${g}</option>`).join("")}</select>
-    </div><div class="list" id="results"></div>`, true);
+      <div class="line"><h2>${old ? "Swap " + esc(old.name) : title}</h2><button data-do="close-sheet">Cancel</button></div>
+      <input id="search" type="search" placeholder="Search ${all.length} exercises" aria-label="Search exercises" autocomplete="off">
+      <div class="filters">
+        <span class="pop"><select id="group" aria-label="Muscle group">${optionsHtml(["All muscles", ...new Set(all.map((e) => e.group))], picking.group)}</select></span>
+        <span class="pop"><select id="gear" aria-label="Equipment">${optionsHtml(["Any equipment", ...picking.gears, "Other equipment"], picking.gear)}</select></span>
+      </div>
+    </div><div class="list" id="results"></div>
+    <div class="pickfoot" hidden><button class="main wide" data-do="add-ticked"></button></div>`, true);
   $("#sheet").focus();
   drawResults();
 }
 
+// Does this exercise match one typed word? Also tries gym shorthand and drops a plural "s".
+function wordMatches(e, word) {
+  const tries = [word, SHORTHAND[word], word.length > 2 && word.endsWith("s") ? word.slice(0, -1) : null].filter(Boolean);
+  return tries.some((t) => t.split(" ").every((part) => e.findAll.includes(squash(part))));
+}
+
+function findExercises(typed) {
+  const words = typed.toLowerCase().split(/[\s-]+/).filter((w) => squash(w));
+  const whole = squash(words.map((w) => SHORTHAND[w] || w).join(""));
+  const singular = whole.replace(/s$/, "");
+  const found = picking.list.filter((e) =>
+    (picking.group === "All muscles" || e.group === picking.group) &&
+    (picking.gear === "Any equipment" || e.gear === picking.gear || (picking.gear === "Other equipment" && !picking.gears.includes(e.gear))) &&
+    words.every((w) => wordMatches(e, w)));
+  // Best first: the exact name, then names with your words together, then ones you've done, then the order in exercises.js (common ones first).
+  const score = (e) => (!words.length ? 0 : e.find === whole || e.find === singular ? 3 : e.find.includes(singular) ? 2 : 1);
+  return found.map((e) => ({ e, s: score(e) })).sort((a, b) => b.s - a.s || b.e.alike - a.e.alike || b.e.used.localeCompare(a.e.used)).map((x) => x.e);
+}
+
 function drawResults() {
   const typed = $("#search").value.trim();
-  const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
-  // Searching looks through every group. The menu is for browsing.
-  const found = allExercises().filter((e) => (words.length ? words.every((w) => `${e.name} ${e.group} ${e.gear}`.toLowerCase().includes(w))
-    : picking.group === "All" || e.group === picking.group));
+  const found = findExercises(typed);
   const exact = allExercises().some((e) => e.name.toLowerCase() === typed.toLowerCase());
-  $("#results").innerHTML = found.map((e) => `<button data-do="pick" data-name="${esc(e.name)}"><b>${esc(e.name)}</b><small>${e.gear} · ${e.group}</small></button>`).join("") +
+  const filtered = picking.group !== "All muscles" || picking.gear !== "Any equipment";
+  const row = (e) => {
+    const on = picking.ticked.includes(e.name);
+    return `<button data-do="pick" data-name="${esc(e.name)}" ${picking.many ? `role="checkbox" aria-checked="${on}"` : ""}><b>${esc(e.name)}</b><small>${e.gear} · ${e.group}</small></button>`;
+  };
+  // Before you type anything, the ones you did lately come first.
+  const recent = typed || !picking.many ? [] : found.filter((e) => e.used).sort((a, b) => b.used.localeCompare(a.used)).slice(0, 8);
+  const rest = recent.length ? found.filter((e) => !recent.includes(e)) : found;
+  $("#results").innerHTML = (recent.length ? `<h3>Recent</h3>${recent.map(row).join("")}<h3>All exercises</h3>` : "") +
+    rest.slice(0, picking.shown).map(row).join("") +
+    (rest.length > picking.shown ? `<button class="more" data-do="more-results">Show more (${rest.length - picking.shown} left)</button>` : "") +
+    (!found.length ? `<p class="hint">Nothing matches.</p>` : "") +
+    (filtered && (typed || !found.length) ? `<button class="more" data-do="all-results">Clear filters</button>` : "") +
     (typed && !exact ? `<div class="own"><p>Not in the list? Add "${esc(typed)}" as your own:</p>
       <button data-do="own" data-kind="weight">Weight and reps</button><button data-do="own" data-kind="body">Bodyweight</button>
       <button data-do="own" data-kind="time">Seconds</button><button data-do="own" data-kind="cardio">Minutes</button></div>` : "");
 }
 
 function pickExercise(name) {
+  if (picking.many) {
+    picking.ticked = picking.ticked.includes(name) ? picking.ticked.filter((n) => n !== name) : [...picking.ticked, name];
+    for (const el of document.querySelectorAll("#results [data-do=pick]")) el.setAttribute("aria-checked", picking.ticked.includes(el.dataset.name));
+    $(".pickfoot").hidden = !picking.ticked.length;
+    $(".pickfoot button").textContent = `Add ${plural(picking.ticked.length, "exercise")}`;
+    return;
+  }
   closeSheet();
-  if (picking.swap !== null) return swapExercise(picking.swap, name);
-  changeWithUndo(`Added ${name}`, () => current.items.push(newItem(defaultsFor(name), current.date, current.day)));
-  document.querySelector(`[data-card="${current.items.length - 1}"]`).scrollIntoView({ block: "center" });
+  picking.choose([name]);
 }
 
 // ------------------------------------------------------- 10 TAPS AND SCREENS
@@ -985,7 +1275,7 @@ function pickExercise(name) {
 
 const actions = {
   day: (d) => { showWorkout(dateKey(), d.day); drawWorkout(); },
-  today: () => { restart(); if (current.date !== dateKey()) { showWorkout(dateKey(), weekdayOf(dateKey())); draw(); } },
+  today: () => { restart(); if (current.date !== dateKey()) { showWorkout(dateKey(), dayFor(dateKey())); draw(); } },
   open: (d) => { view.open[d.i] = +d.s; redrawCard(+d.i); },
   close: (d) => { view.open[d.i] = -1; redrawCard(+d.i); },
   step: (d, button) => stepNumber(button),
@@ -1048,28 +1338,79 @@ const actions = {
   "delete-workout": deleteWorkout,
   swap: (d) => showPicker(+d.i),
   pick: (d) => pickExercise(d.name),
+  "add-ticked": () => { closeSheet(); picking.choose(picking.ticked); },
+  "more-results": () => { picking.shown += PAGE * 2; drawResults(); },
+  "all-results": () => {
+    $("#group").value = picking.group = "All muscles";
+    $("#gear").value = picking.gear = "Any equipment";
+    drawResults();
+  },
   own: (d) => {
     const name = $("#search").value.trim().slice(0, 80);
-    data.custom.push({ name, kind: d.kind });
+    catchUp();
+    data.custom = [...data.custom.filter((c) => c.name !== name), { name, kind: d.kind }];
     save();
-    pickExercise(name);
+    closeSheet();
+    picking.choose(picking.many ? [...picking.ticked, name] : [name]);
+  },
+  "hide-own": (d) => {
+    const hide = (hidden) => {
+      catchUp();
+      data.custom = data.custom.map((c) => (c.name === d.name ? { name: c.name, kind: c.kind, ...(hidden ? { hidden } : {}) } : c));
+      save();
+      draw();
+    };
+    const { name } = d;
+    hide(true);
+    toast(`Removed ${name}`, () => hide(false));
   },
   "keep-plan": () => {
+    catchUp();
     const day = current.day;
     const before = data.plan[day];
     data.plan[day] = current.items.map((i) => ({ name: i.name, sets: i.sets.length, lo: i.lo, hi: i.hi, rest: i.rest }));
     save();
     drawWorkout();
-    toast(`Saved for every ${DAY_NAMES[day]}`, () => { if (before) data.plan[day] = before; else delete data.plan[day]; save(); draw(); });
+    toast(`Saved for ${data.inOrder ? "" : "every "}${dayName(day)}`, () => { if (before) data.plan[day] = before; else delete data.plan[day]; save(); draw(); });
   },
-  "reset-plan": () => ask("Go back to the original plan?", "Your workout history stays. Only the weekly plan changes.", "Use original plan", () => { data.plan = {}; save(); restart(); }),
+  splits: showSplits,
+  schedule: (d) => {
+    catchUp();
+    data.inOrder = Boolean(d.on);
+    save();
+    if (view.live) { view = pickStart(); current = openWorkout(view.date, view.day); }
+    draw();
+  },
+  "use-split": (d) => {
+    const go = () => useSplit(+d.n);
+    if (hasPlan()) ask("Replace your split?", "Your workout history stays. Only the weekly plan changes.", "Replace it", go); else go();
+  },
+  "plan-add": (d) => pickFrom("Add exercises", null, (names) => changePlan(() => {
+    for (const name of names) {
+      const { sets, lo, hi, rest } = defaultsFor(name);
+      data.plan[d.day].push({ name, sets, lo, hi, rest });
+    }
+  })),
+  "plan-item": (d) => showPlanItem(d.day, +d.i),
+  "plan-swap": (d) => pickFrom("", planFor(d.day)[d.i].name, ([name]) => changePlan(() => {
+    const slot = data.plan[d.day][d.i];
+    if (info(name).kind === info(slot.name).kind) slot.name = name;
+    else { const { sets, lo, hi, rest } = defaultsFor(name); data.plan[d.day][d.i] = { name, sets, lo, hi, rest }; }
+  })),
+  "plan-move": (d) => {
+    const to = +d.i + +d.by;
+    changePlan(() => { const [item] = data.plan[d.day].splice(+d.i, 1); data.plan[d.day].splice(to, 0, item); });
+    showPlanItem(d.day, to);
+  },
+  "plan-remove": (d) => { closeSheet(); changePlan(() => data.plan[d.day].splice(+d.i, 1), "Exercise removed"); },
+  "plan-clear": (d) => changePlan(() => { data.plan[d.day] = []; delete data.titles[d.day]; }, `${dayName(d.day)} is cleared`),
   adjust: (d) => adjust(d.id, +d.by),
   theme: (d) => { catchUp(); data.theme = d.id; save(); draw(); },
   metric: (d) => { metricId = d.id; draw(); },
   "open-past": (d) => { showWorkout(d.date, d.day); location.hash = "#workout"; },
   export: exportBackup,
   import: () => $("#file").click(),
-  snooze: () => { data.remindAfter = Date.now() + DAY_MS; save(); draw(); },
+  snooze: () => { catchUp(); data.remindAfter = Date.now() + DAY_MS; save(); draw(); },
   install: async () => { const prompt = installPrompt; installPrompt = null; await prompt.prompt(); draw(); },
   "rest-less": () => setTimer({ ...timer, end: timer.end - 15000 }),
   "rest-more": () => { const left = (timer.end - Date.now()) / 1000 + 15; setTimer({ ...timer, end: timer.end + 15000, total: Math.max(timer.total, left) }); },
@@ -1090,7 +1431,13 @@ document.addEventListener("pointerdown", () => { lastTouch = Date.now(); updateA
 document.addEventListener("input", (event) => {
   const box = event.target;
   if (box.dataset.f) changeNumber(+box.dataset.i, +box.dataset.s, box.dataset.f, toNumber(box.value, box.dataset.f === "w" ? 2000 : 999));
-  if (box.id === "search") drawResults();
+  if (box.id === "search") { picking.shown = PAGE; drawResults(); }
+  if (box.id === "day-title") {
+    dropUndo();
+    catchUp();
+    if (box.value.trim()) data.titles[box.dataset.day] = box.value.trim(); else delete data.titles[box.dataset.day];
+    save();
+  }
   if (box.id === "note") {
     catchUp();
     if (box.value.trim()) data.notes[box.dataset.name] = box.value; else delete data.notes[box.dataset.name];
@@ -1099,8 +1446,13 @@ document.addEventListener("input", (event) => {
 });
 document.addEventListener("change", (event) => {
   // Choosing a date also picks that weekday's workout. You can still change it.
-  if (event.target.id === "past-date" && event.target.value && $("#past-day")) $("#past-day").value = weekdayOf(event.target.value);
-  if (event.target.id === "group") { picking.group = event.target.value; $("#search").value = ""; drawResults(); }
+  if (event.target.id === "past-date" && event.target.value && $("#past-day")) $("#past-day").value = dayFor(event.target.value);
+  if (event.target.id === "group") { picking.group = event.target.value; picking.shown = PAGE; drawResults(); }
+  if (event.target.id === "copy-day" && event.target.value) {
+    const from = event.target.value, to = event.target.dataset.day;
+    changePlan(() => { data.plan[to] = copy(data.plan[from]); if (data.titles[from]) data.titles[to] = data.titles[from]; }, `Copied ${titleOf(from)}`);
+  }
+  if (event.target.id === "gear") { picking.gear = event.target.value; picking.shown = PAGE; drawResults(); }
   if (event.target.id === "file" && event.target.files[0]) { importBackup(event.target.files[0]); event.target.value = ""; }
 });
 // Tapping a number selects it, so typing replaces it.
@@ -1110,7 +1462,7 @@ function page() {
   const [name, ...rest] = location.hash.slice(1).split("/");
   let exercise = "";
   try { exercise = decodeURIComponent(rest.join("/")); } catch (error) { /* bad link, show the list */ }
-  return { name: ["history", "settings"].includes(name) ? name : "workout", exercise };
+  return { name: ["history", "settings", "plan"].includes(name) ? name : "workout", exercise };
 }
 
 // Colors and pictures for light and dark are at the bottom of style.css.
@@ -1123,10 +1475,11 @@ function draw() {
   applyTheme();
   const { name, exercise } = page();
   document.querySelectorAll("nav a").forEach((a) => {
-    if (a.hash === "#" + name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    if (a.hash === "#" + (name === "plan" ? "settings" : name)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   if (name === "workout") drawWorkout();
   else if (name === "settings") drawSettings();
+  else if (name === "plan") drawPlan(exercise);
   else if (exercise) drawExercise(exercise);
   else drawHistoryList();
   updateAwake();

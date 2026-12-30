@@ -58,9 +58,16 @@ input, select, textarea, .check {
   width: 100%; min-height: 24px; padding: 0 2px; background: none; color: var(--field); appearance: none; border-radius: 0;
   border-style: solid; border-width: 4px; border-image: var(--box) 4 fill stretch;
 }
+/* A little arrow, three rows of pixels, so menus look like menus. */
+.pop { display: block; position: relative; min-width: 0; }
+.pop select { padding-right: 10px; text-overflow: ellipsis; }
+.pop::after {
+  content: ""; position: absolute; right: 6px; top: 11px; width: 5px; height: 3px; pointer-events: none; color: var(--field);
+  background: linear-gradient(currentColor, currentColor) 0 0 / 5px 1px no-repeat, linear-gradient(currentColor, currentColor) 1px 1px / 3px 1px no-repeat, linear-gradient(currentColor, currentColor) 2px 2px / 1px 1px no-repeat;
+}
 textarea { padding: 2px; resize: none; }
 ::placeholder { color: inherit; opacity: 1; }
-.card, .note, .tip, .chartbox, .mynote, .list > a, .list > button, dialog {
+.card, .note, .tip, .chartbox, .mynote, .list > a, .list > button, .sort, dialog {
   background: none; color: var(--text); border-style: solid; border-width: 3px 3px 4px; border-image: var(--panel) 3 3 4 fill stretch;
 }
 :focus { outline: 0; }
@@ -141,6 +148,20 @@ nav a[aria-current] { color: #ffffff; border-width: 4px 5px 1px 4px; border-imag
 /* Lists, history and graph */
 .list { display: grid; gap: 3px; }
 .list > a, .list > button { display: block; width: 100%; min-height: 34px; padding: 2px 3px; text-align: left; text-decoration: none; }
+.sort { display: grid; grid-template-columns: 1fr 24px; min-height: 34px; }
+.sort > a, .sort > button { display: block; min-width: 0; min-height: 27px; padding: 2px 3px; border: 0; text-align: left; text-decoration: none; }
+.sort > button:active { color: inherit; }
+.grip { display: grid; place-items: center; touch-action: none; cursor: grab; }
+.grip i { width: 10px; height: 7px; background: linear-gradient(var(--soft) 1px, transparent 1px) 0 0 / 10px 3px; }
+.dragging, .list > [aria-checked="true"] { border-width: 4px 4px 6px; border-image: var(--main) 4 4 6 fill stretch; color: #000000; }
+.dragging { padding: 0; }
+.list > .sort.dragging { margin: 0 -1px -3px; }
+.dragging small { color: #000000; }
+.week + .card { margin-top: 6px; }
+.week + .card .hint { color: var(--soft); }
+.list h3 { margin: 3px 1px 0; font: inherit; color: var(--soft); }
+.list > [aria-checked="true"] { border-image-source: var(--done); padding: 1px 2px 0; }
+.list > [aria-checked="true"] small { color: #000000; }
 .list b, .list small, .list > button > span { display: block; }
 .list small { color: var(--soft); }
 .back { display: inline-flex; align-items: center; min-height: 24px; color: var(--on-back); text-decoration: none; }
@@ -170,6 +191,10 @@ dialog .row { margin-bottom: 2px; }
 dialog.full { height: 100dvh; max-height: 100dvh; padding: 0 3px 4px; }
 .pickhead { position: sticky; top: 0; z-index: 1; display: grid; gap: 2px; padding: 3px 0; background: var(--card); }
 .pickhead h2 { margin: 0; }
+dialog.full[open]:has(.pickhead) { display: grid; grid-template-rows: auto 1fr auto; }
+#results { align-content: start; }
+.pickfoot { position: sticky; bottom: -4px; margin-bottom: -4px; padding: 2px 0 4px; background: var(--card); }
+.filters { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
 .line { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .line .big { margin: 0; }
 .big { display: flex; align-items: center; }

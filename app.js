@@ -306,17 +306,21 @@ function progress(item) {
   return item.sets.some((s) => s.rir === null) ? "ask" : "up";
 }
 
-function harderText(name, when) {
+// Every tip in the app must be true. This one follows the American College of Sports Medicine:
+// go up 2 to 10% once you could do a rep or two more than planned (pubmed.ncbi.nlm.nih.gov/19204579).
+// A jump over 10% gets a gentler tip.
+function harderText(name, when, sets = []) {
   const e = info(name);
   if (e.kind === "assist") return `Use ${stepOf(name)} lb less help ${when}.`;
   if (HARDER_TIPS[name]) return HARDER_TIPS[name];
   if (/negatives/i.test(name)) return "Lower more slowly.";
   if (/^foot-assisted/i.test(name)) return "Use less help from your feet.";
   if (/^band-assisted/i.test(name)) return "Switch to a lighter band.";
-  if (e.gear === "Band") return "Use a stronger band, or stand farther away.";
+  if (e.gear === "Band") return "Use a stronger band.";
   if (e.kind === "body") return "Add a little weight, or pick a harder version.";
   if (e.kind === "time") return `Add weight or hold longer ${when}.`;
-  return `Add ${stepOf(name)} lb ${when}.`;
+  const weight = Math.min(...sets.map((s) => s.w || Infinity));
+  return `Add ${stepOf(name)} lb ${when}${stepOf(name) > weight * 0.1 ? ", or do more reps first if that's too big a jump" : ""}.`;
 }
 
 // Did this set beat everything before it? Same weight with more reps counts too.
@@ -337,28 +341,14 @@ function bestsIn(item) {
   return item.sets.filter((set, s) => set.done && isBest(e, set, setsBefore(item, s)));
 }
 
-// Three sessions in a row at the same weight, with no extra reps?
-function stuckText(name) {
-  const e = info(name);
-  if (e.kind !== "weight" || e.gear === "Band") return "";
-  const last3 = sessionsOf(name).filter((s) => s.date < current.date).slice(-3);
-  if (last3.length < 3) return "";
-  const top = last3.map((s) => Math.max(...s.sets.map((x) => x.w ?? 0)));
-  const reps = last3.map((s) => s.sets.reduce((sum, x) => sum + (x.r ?? 0), 0));
-  if (!top[0] || top.some((w) => w !== top[0]) || reps[1] > reps[0] || reps[2] > reps[0]) return "";
-  const step = stepOf(name);
-  const lighter = Math.round((top[0] * 0.9) / step) * step;
-  return lighter > 0 && lighter < top[0] ? `Same numbers 3 times in a row. Try ${lighter} lb for a week, then build back up.` : "";
-}
-
 // Which plates go on each side of a 45 lb bar. Empty when it isn't a plain barbell lift.
 function platesText(e, w) {
   if (e.gear !== "Barbell" || /landmine|t-bar|meadows/i.test(e.name) || !w || w < 45) return "";
-  if (w === 45) return "Just the 45 lb bar";
+  if (w === 45) return "Just a 45 lb bar";
   let left = (w - 45) / 2;
   const plates = [];
   for (const plate of [45, 35, 25, 10, 5, 2.5, 1.25]) while (left >= plate) { plates.push(plate); left -= plate; }
-  return left ? "" : `Each side: ${plates.join(" + ")}`;
+  return left ? "" : `45 lb bar, ${plates.join(" + ")} each side`;
 }
 
 const repWord = (e) => ({ time: "sec", cardio: "min" })[e.kind] || "reps";
@@ -520,7 +510,7 @@ function drawWorkout() {
     </header>
     ${isPast ? "" : installNote() + backupNote()}
     ${current.items.length ? current.items.map((_, i) => cardHtml(i)).join("")
-      : hasPlan() || isPast ? `<div class="empty"><h2>Nothing planned</h2><p>Rest up, pick another day above, or add an exercise.</p></div>`
+      : hasPlan() || isPast ? `<div class="empty"><h2>Nothing planned</h2><p>Pick another day above, or add an exercise.</p></div>`
       : `<div class="empty"><h2>No split yet</h2><p>Plan your week once and each day fills itself in. Or just add exercises as you go.</p>
          <a class="button main wide" href="#plan">Build my split</a></div>`}
     ${workoutFinished() ? finishedHtml() : ""}
@@ -539,7 +529,7 @@ function finishedHtml() {
   const bests = current.items.flatMap((i) => { const e = info(i.name); const b = bestsIn(i); return b.length ? [{ name: i.name, text: setText(e, bestSet(e, b)) }] : []; });
   return `<div class="note good"><h2>Workout complete</h2><p>${plural(current.items.flatMap((i) => i.sets).length, "set")}, all saved.</p>
     ${bests.length ? `<p>New best:</p><ul>${bests.map((b) => `<li><b>${esc(b.name)}</b>. ${b.text}</li>`).join("")}</ul>` : ""}
-    ${ups.length ? `<p>Ready to go up next time:</p><ul>${ups.map((i) => `<li><b>${esc(i.name)}</b>. ${harderText(i.name, "next time")}</li>`).join("")}</ul>`
+    ${ups.length ? `<p>Ready to go up next time:</p><ul>${ups.map((i) => `<li><b>${esc(i.name)}</b>. ${harderText(i.name, "next time", i.sets)}</li>`).join("")}</ul>`
       : ""}</div>`;
 }
 
@@ -587,14 +577,12 @@ function cardHtml(i) {
 
   let tip = "";
   const now = progress(item);
-  if (now === "up") tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "next time")}</p></div>`;
+  if (now === "up") tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "next time", item.sets)}</p></div>`;
   else if (now === "ask") tip = `<div class="tip"><p>You hit the top reps on every set. Fill in reps left to see if it's time to go up.</p></div>`;
   else if (last && !item.bumped && !weightChanged(item, last) && !item.sets.some((s) => s.done) && last.items.every((x) => progress(x) === "up")) {
     const canApply = (e.kind === "weight" || e.kind === "assist") && last.sets.some((s) => s.w !== null);
-    tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "today")}</p>
+    tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "today", last.sets)}</p>
       ${canApply ? `<button data-do="bump" data-i="${i}">${e.kind === "assist" ? "−" : "+"}${stepOf(item.name)} lb</button>` : ""}</div>`;
-  } else if (last && !item.sets.some((s) => s.done) && stuckText(item.name)) {
-    tip = `<div class="tip"><p>${stuckText(item.name)}</p></div>`;
   }
 
   const bests = bestsIn(item);
@@ -613,6 +601,13 @@ function cardHtml(i) {
   </section>`;
 }
 
+// The small line under a set. Last time is left out when it's the same numbers again.
+function setNote(e, set, before, best) {
+  const same = before && setText(e, before) === setText(e, set) && (!set.done || before.rir === set.rir);
+  if (best) return "<strong>New best</strong>";
+  return before && !same ? `Last: ${setText(e, before)}${leftText(before)}` : "";
+}
+
 function setHtml(i, s, e, last, best) {
   const item = current.items[i];
   const set = item.sets[s];
@@ -626,7 +621,7 @@ function setHtml(i, s, e, last, best) {
       <button class="summary" data-do="open" ${at} aria-label="Edit ${label}">
         <span class="n">${label}</span>
         <span><b data-sum="${s}">${setText(e, set)}${set.done ? leftText(set) : ""}</b>
-        <small>${[best ? "<strong>New best</strong>" : "", lastText].filter(Boolean).join(" · ")}</small></span>
+        <small data-note="${s}">${setNote(e, set, before, best)}</small></span>
       </button>
       <button class="check" data-do="done" ${at} role="checkbox" aria-checked="${set.done}" aria-label="${label} done">${set.done ? "✓" : ""}</button>
     </div>`;
@@ -677,7 +672,11 @@ function changeNumber(i, s, field, value) {
   // Update the text in place, so the keyboard and your taps are not interrupted.
   const card = document.querySelector(`[data-card="${i}"]`);
   const e = info(item.name);
+  const last = lastSession(item.name, current.date, current.day);
+  const bests = bestsIn(item);
   item.sets.forEach((set, n) => {
+    const note = card.querySelector(`[data-note="${n}"]`);
+    if (note) note.innerHTML = setNote(e, set, lastSet(last, n), bests.includes(set));
     const text = card.querySelector(`[data-sum="${n}"]`);
     if (text) text.textContent = setText(e, set) + (set.done ? leftText(set) : "");
   });
@@ -716,7 +715,7 @@ function toggleDone(i, s) {
   if (set.done) {
     if (workoutFinished()) setTimer(null);
     else if (live && info(item.name).kind !== "cardio") startRest(item.rest, timerId);
-    if (info(item.name).kind === "weight" && info(item.name).gear !== "Band" && set.w === null) toast("Saved without a weight. Tap the set to add one.");
+    if (info(item.name).kind === "weight" && info(item.name).gear !== "Band" && set.w === null) toast("No weight on that set");
   } else if (timer && timer.set === timerId) {
     setTimer(null); // checked by accident
   }
@@ -813,7 +812,7 @@ function calendarHtml() {
 }
 
 function workoutListHtml() {
-  const all = Object.values(data.workouts).sort((a, b) => b.date.localeCompare(a.date) || b.updated - a.updated);
+  const all = workoutsDone().reverse(); // newest first
   return `${calendarHtml()}
     <button class="wide" data-do="add-past">Log a past workout</button>
     <div class="list">${all.slice(0, workoutsShown).map((w) => {
@@ -839,10 +838,10 @@ function metricsFor(e, sessions) {
   const reps = { id: "reps", label: { time: "Longest set", cardio: "Minutes" }[e.kind] || "Most reps", unit: repWord(e), note: "", get: best((s) => s.r) };
   const strength = {
     id: "strength", label: "Est. 1RM", unit: "lb",
-    note: "The most you could likely lift once.",
-    get: best((s) => (s.w && s.r ? Math.round(s.w * (s.r === 1 ? 1 : 1 + s.r / 30)) : null)),
+    note: "A rough guess at the most you could lift once, from sets of 10 reps or fewer.",
+    get: best((s) => (s.w && s.r && s.r <= 10 ? Math.round(s.w * (s.r === 1 ? 1 : 1 + s.r / 30)) : null)),
   };
-  if (e.kind === "weight") return [weight, strength];
+  if (e.kind === "weight") return sessions.some((s) => strength.get(s.sets) !== null) ? [weight, strength] : [weight];
   if (e.kind === "assist") {
     const least = (sets) => { const v = sets.map((s) => s.w).filter((x) => x !== null); return v.length ? Math.min(...v) : null; };
     return [{ ...weight, label: "Least help", note: "Lower is better: less help from the machine.", get: least }, reps];
@@ -867,7 +866,7 @@ function drawExercise(name) {
   $("#screen").innerHTML = `<a class="back" href="#history">‹ All exercises</a>
     <header class="top"><h1>${esc(name)}</h1></header>
     ${best ? `<div class="note"><p>Best set: <b>${setText(e, best.set)}</b><br>${niceDate(best.date)}</p></div>` : ""}
-    ${goUp ? `<div class="tip"><p><b>Time to go up.</b> ${harderText(name, "next time")}</p></div>` : ""}
+    ${goUp ? `<div class="tip"><p><b>Time to go up.</b> ${harderText(name, "next time", last.sets)}</p></div>` : ""}
     ${points.length ? `<section class="chartbox">
       ${metrics.length > 1 ? `<div class="choice">${metrics.map((m) => `<button data-do="metric" data-id="${m.id}" aria-pressed="${m === metric}">${m.label}</button>`).join("")}</div>` : `<h2>${metric.label}</h2>`}
       <p class="readout" aria-live="polite"></p>
@@ -1011,12 +1010,12 @@ function exportBackup() {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch (error) {
     [data.lastExport, data.remindAfter] = before;
-    toast("The backup didn't work. Try again.");
+    toast("Backup failed. Try again.");
     return;
   }
   save();
   draw();
-  toast("Backup sent to your Downloads folder");
+  toast("Saved to Downloads");
 }
 
 async function importBackup(file) {
@@ -1024,7 +1023,7 @@ async function importBackup(file) {
   try {
     incoming = cleanData(JSON.parse(await file.text()));
   } catch (error) {
-    toast("That file isn't a workout backup. Look for one named workout-backup.");
+    toast("That isn't a workout backup");
     return;
   }
   const count = Object.keys(incoming.workouts).length;
@@ -1285,7 +1284,7 @@ function deleteWorkout() {
     draw();
     scrollTo(0, 0);
   }
-  toast(wasPast ? `Deleted ${niceDate(gone.date)}` : "Today's workout is fresh again", () => {
+  toast(wasPast ? `Deleted ${niceDate(gone.date)}` : "Started over", () => {
     catchUp();
     data.workouts[id] = gone;
     save();
@@ -1468,7 +1467,7 @@ const actions = {
   bump: (d) => {
     const item = current.items[d.i];
     const by = info(item.name).kind === "assist" ? -stepOf(item.name) : stepOf(item.name);
-    changeWithUndo("Weight updated. Reps are back to the low end.", () => {
+    changeWithUndo("Weight updated", () => {
       item.bumped = true;
       for (const set of item.sets) { if (set.w !== null) set.w = Math.max(0, set.w + by); set.r = item.lo; }
     });

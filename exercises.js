@@ -2188,6 +2188,34 @@ const SHORTHAND = {
   nosebreaker: "skull crusher", unilateral: "single", "1": "single", one: "single", walk: "carry",
 };
 
+// The same move under a second name, or not really an exercise. Kept so old workouts
+// still work, but left out of the list you pick from.
+const RETIRED = new Set([
+  "Barbell Z press, seated on floor",
+  "Barbell thruster",
+  "Towel dead hang",
+  "Plank jack hold",
+  "Staggered-stance dumbbell Romanian deadlift",
+  "Dip machine, seated",
+  "Box jump, step down",
+  "Squat to press",
+  "Dumbbell squeeze press",
+  "Crush-grip dumbbell press",
+  "Cable fly on bench",
+  "Glute bridge march",
+  "Front-rack dumbbell squat",
+  "Smith machine walking lunge step",
+  "Massage gun",
+  "Bear plank shoulder tap",
+  "Quadruped hip extension",
+  "Leg press, feet wide and high",
+  "Assisted chest dip",
+  "Lat pulldown to front, leaning back",
+  "Neck side bend",
+  "Jefferson curl, light",
+  "Deadlift from pins"
+]);
+
 // Turn the text above into a list the app can use.
 const LIBRARY = [];
 for (const group in LIBRARY_TEXT) {

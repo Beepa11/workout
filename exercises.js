@@ -45,14 +45,12 @@ const LIBRARY_TEXT = {
     Decline Smith machine press | Smith machine
     Plate-loaded chest press | Machine
     Assisted dip | Machine | assist
-    Weighted chest dip | Bodyweight | body
     Cable chest press | Cable
     Single-arm cable fly | Cable | each
     Incline push-up | Bodyweight | body
     Decline push-up | Bodyweight | body
     Knee push-up | Bodyweight | body
     Wide push-up | Bodyweight | body
-    Weighted push-up | Bodyweight | body
     Deficit push-up | Bodyweight | body
     Single-arm push-up | Bodyweight | body each
     Clapping push-up | Bodyweight | body
@@ -79,8 +77,6 @@ const LIBRARY_TEXT = {
     Rope straight-arm pulldown | Cable
     Wide-grip pull-up | Bodyweight | body
     Neutral-grip pull-up | Bodyweight | body
-    Weighted pull-up | Bodyweight | body
-    Weighted chin-up | Bodyweight | body
     Machine-assisted pull-up | Machine | assist
     Machine-assisted chin-up | Machine | assist
     Band-assisted pull-up | Band | body
@@ -116,7 +112,6 @@ const LIBRARY_TEXT = {
     Resistance band pulldown | Band
     Rack pull | Barbell
     Back extension | Bodyweight | body
-    Weighted back extension | Bodyweight | body
     Machine back extension | Machine
     Reverse hyperextension | Machine
     Superman | Bodyweight | body
@@ -230,7 +225,6 @@ const LIBRARY_TEXT = {
     EZ-bar overhead triceps extension | EZ bar
     Smith machine close-grip press | Smith machine
     JM press | Barbell
-    Weighted triceps dip | Bodyweight | body
     Assisted triceps dip | Machine | assist
     Ring triceps dip | Rings | body
     Bodyweight triceps extension | Bodyweight | body
@@ -373,8 +367,6 @@ const LIBRARY_TEXT = {
     Captain's chair knee raise | Bodyweight | body
     Decline sit-up | Bodyweight | body
     Decline crunch | Bodyweight | body
-    Weighted crunch | Bodyweight | body
-    Weighted sit-up | Bodyweight | body
     Reverse crunch | Bodyweight | body
     Bodyweight Russian twist | Bodyweight | body each
     Toes-to-bar | Bodyweight | body
@@ -390,7 +382,6 @@ const LIBRARY_TEXT = {
     Hollow hold | Bodyweight | time
     L-sit | Bodyweight | time
     Dragon flag | Bodyweight | body
-    Weighted plank | Bodyweight | time
     Reverse plank | Bodyweight | time
     Plank with shoulder tap | Bodyweight | body
     Plank up-down | Bodyweight | body
@@ -536,6 +527,8 @@ const LIBRARY_TEXT = {
 // To put one back in the list, move its line up into the list above.
 const RARE_TEXT = {
   Chest: `
+    Weighted push-up | Bodyweight | body
+    Weighted chest dip | Bodyweight | body
     Single-arm cable press | Cable | each
     Banded push-up | Band | body
     Dip negatives | Bodyweight | body
@@ -655,6 +648,9 @@ const RARE_TEXT = {
     Kneeling cable press | Cable
     Speed push-up | Bodyweight | body`,
   Back: `
+    Weighted back extension | Bodyweight | body
+    Weighted chin-up | Bodyweight | body
+    Weighted pull-up | Bodyweight | body
     Chin-up negatives | Bodyweight | body
     Close-grip pull-up | Bodyweight | body
     Archer pull-up | Bodyweight | body
@@ -1033,6 +1029,7 @@ const RARE_TEXT = {
     Axle curl | Axle bar
     Football bar hammer curl | Football bar`,
   Triceps: `
+    Weighted triceps dip | Bodyweight | body
     Straight-bar pushdown | Cable
     V-bar pushdown | Cable
     EZ-bar pushdown | Cable
@@ -1505,6 +1502,9 @@ const RARE_TEXT = {
     Towel toe curl | Bodyweight | body each
     Single-leg balance | Bodyweight | time each`,
   Core: `
+    Weighted plank | Bodyweight | time
+    Weighted sit-up | Bodyweight | body
+    Weighted crunch | Bodyweight | body
     Band Pallof press | Band | each
     Low-to-high woodchop | Cable | each
     Stability ball rollout | Stability ball | body
@@ -2204,7 +2204,7 @@ const ALSO = {
   "Incline dumbbell press": "upper chest",
   "Low-to-high cable fly": "upper chest",
   "Decline bench press": "lower chest",
-  "Chest dip": "lower chest",
+  "Chest dip": "lower chest, weighted chest dip",
   "High-to-low cable fly": "lower chest",
   "Pec deck fly": "butterfly, chest fly machine, machine fly, pec fly, chest fly",
   "Reverse pec deck": "reverse fly machine, rear delt machine, machine rear delt fly",
@@ -2212,13 +2212,13 @@ const ALSO = {
   "Machine chest press": "chest press machine",
   "Plate-loaded chest press": "hammer strength press, iso-lateral chest press",
   "Plate-loaded row": "hammer strength row, iso-lateral row",
-  "Push-up": "press up",
+  "Push-up": "press up, weighted push up",
   "Lat pulldown": "pull down",
   "Machine row": "seated row machine, row machine",
   "High machine row": "hammer strength high row, iso-lateral high row",
   "Seated cable row": "low row, seated row, upper back",
   "Rack pull": "upper back",
-  "Back extension": "hyperextension, lower back, roman chair",
+  "Back extension": "hyperextension, lower back, roman chair, weighted back extension",
   "Machine back extension": "lower back machine",
   "Superman": "lower back",
   "Dumbbell lateral raise": "side raise, side lateral raise, lat raise, lateral raises, shoulder fly",
@@ -2229,7 +2229,7 @@ const ALSO = {
   "Skull crusher": "lying triceps extension, french press",
   "Dumbbell skull crusher": "lying dumbbell triceps extension",
   "Triceps pushdown": "triceps cable, cable triceps, triceps press down",
-  "Triceps dip": "dips",
+  "Triceps dip": "dips, weighted triceps dip",
   "Machine triceps dip": "seated dip machine",
   "Barbell curl": "biceps curl",
   "Dumbbell curl": "biceps curl",
@@ -2270,6 +2270,11 @@ const ALSO = {
   "Heavy bag": "boxing, punching bag",
   "Shadow boxing": "boxing",
   "Burpee": "burpees",
+  "Pull-up": "weighted pull up",
+  "Chin-up": "weighted chin up",
+  "Crunch": "weighted crunch",
+  "Sit-up": "weighted sit up",
+  "Plank": "weighted plank",
 };
 // Typing just one of these shows whole muscle groups.
 const GROUPS_FOR = {
@@ -2278,6 +2283,9 @@ const GROUPS_FOR = {
   "lower body": ["Quads and legs", "Hamstrings and glutes", "Calves"],
   "upper body": ["Chest", "Back", "Shoulders", "Biceps", "Triceps"],
 };
+
+// Only our own words count in these lists, not the ones built into JavaScript, like "constructor".
+for (const words of [HARDER_TIPS, SHORTHAND, ALSO, GROUPS_FOR]) Object.setPrototypeOf(words, null);
 
 // Turn the text above into a list the app can use.
 const LIBRARY = [];

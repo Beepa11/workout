@@ -10,6 +10,7 @@ const DAY_NAMES = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thurs
 const UNITS = { lb: "Pounds", kg: "Kilograms" };
 const WEIGHT_STEPS = { lb: [1, 2.5, 5, 10], kg: [0.5, 1, 2.5, 5] }; // choices for how much the + button adds
 const KG = 0.45359237; // one pound in kilograms, exactly
+const KM = 1.609344; // one mile in kilometers, exactly
 const BACKUP_EVERY_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -59,7 +60,7 @@ const THEMES = {
 // data.plan and data.titles hold a list of exercises and a name for each day of the week. Workouts you
 // save on their own are kept there too, under "s1", "s2" and so on, so the same screens can edit them.
 const isSavedId = (id) => /^s\d+$/.test(id);
-const emptyData = () => ({ version: VERSION, workouts: {}, plan: {}, titles: {}, inOrder: false, splits: [], custom: [], notes: {}, steps: {}, kgSteps: {}, bars: {}, unit: "lb", units: {}, theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
+const emptyData = () => ({ version: VERSION, workouts: {}, plan: {}, titles: {}, inOrder: false, splits: [], custom: [], notes: {}, steps: {}, kgSteps: {}, bars: {}, unit: "lb", units: {}, distance: "mi", theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
 let sessionIndex = null; // see sessionsOf
 let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
 let skipped = 0; // how many damaged workouts cleanData left out
@@ -125,6 +126,7 @@ function cleanData(raw) {
   const old = (raw.version || 1) < 2 ? oldPlan() : null;
   if (old) Object.assign(clean, old);
   const title = (x) => (typeof x === "string" ? x.trim().slice(0, 30) : "");
+  const text = (x) => (typeof x === "string" && x.trim() ? x.slice(0, 500) : "");
   const list = (x) => (Array.isArray(x) ? x : []);
   const time = (x) => (Number.isFinite(x) ? x : null);
   const cleanItem = (item) => ({
@@ -144,11 +146,14 @@ function cleanData(raw) {
       ...(title(w.name) ? { name: title(w.name) } : {}), // a saved or repeated workout, instead of the plan for that day
       ...(isSavedId(w.from) ? { from: w.from } : {}),
       title: (title(w.title) === "Rest day" ? "Workout" : title(w.title)) || (old && old.titles[w.day]) || "",
+      ...(text(w.note) ? { note: text(w.note) } : {}),
+      ...(w.seconds > 0 && w.seconds < 86400 ? { seconds: w.seconds } : {}), // see countTime
+      ...(time(w.checked) ? { checked: w.checked } : {}),
       items: list(w.items).filter((i) => i && i.name).map((i) => ({
         ...cleanItem(i),
         bumped: Boolean(i.bumped),
         sets: list(i.sets).filter(Boolean).map((s) => ({
-          w: toNumber(s.w, 9999), r: toNumber(s.r, 9999), rir: toNumber(s.rir, 3), done: Boolean(s.done),
+          w: toNumber(s.w, 9999), r: toNumber(s.r, 9999), rir: toNumber(s.rir, 3), done: Boolean(s.done), ...(s.d > 0 && s.d < 2000 ? { d: s.d } : {}),
         })),
       })),
     };
@@ -186,6 +191,7 @@ function cleanData(raw) {
     if (WEIGHT_STEPS.kg.includes(step)) clean.kgSteps[name.slice(0, 80)] = step;
   }
   clean.unit = raw.unit === "kg" ? "kg" : "lb";
+  clean.distance = raw.distance === "km" ? "km" : "mi";
   for (const [name, unit] of Object.entries(raw.units || {})) {
     if (unit === "lb" || unit === "kg") clean.units[name.slice(0, 80)] = unit;
   }
@@ -231,7 +237,8 @@ const titleOf = (day, items = planFor(day)) => data.titles[day] || (items.length
 const plannedDays = () => WEEK.filter((day) => planFor(day).length);
 const hasPlan = () => plannedDays().length > 0;
 const savedIds = () => Object.keys(data.plan).filter((id) => isSavedId(id) && (planFor(id).length || data.titles[id]));
-const newSavedId = (plan = data.plan) => "s" + (Math.max(0, ...Object.keys(plan).filter(isSavedId).map((id) => +id.slice(1))) + 1);
+// Never uses a number twice, because old workouts remember which saved workout they came from.
+const newSavedId = (from = data) => "s" + ([...Object.keys(from.plan), ...Object.values(from.workouts).map((w) => w.from)].filter(isSavedId).reduce((most, id) => Math.max(most, +id.slice(1)), 0) + 1);
 // Only the days of the week, without the saved workouts.
 const weekOf = (from) => ({ inOrder: from.inOrder, plan: Object.fromEntries(WEEK.map((d) => [d, asPlan(from.plan[d] || [])])), titles: Object.fromEntries(WEEK.filter((d) => from.titles[d]).map((d) => [d, from.titles[d]])) });
 
@@ -286,6 +293,15 @@ function loadable(name, lb) {
 const isSmall = (name) => SMALL_STEPS.test(name) && !/machine/i.test(name);
 const stepOf = (name) => (unitOf(name) === "kg" ? data.kgSteps[name] || (isSmall(name) ? 1 : 2.5) : data.steps[name] || (isSmall(name) ? 2.5 : 5));
 
+// Distance works the same way: always SAVED in miles, to four decimals.
+const shownDistance = (miles) => (!miles ? null : Math.round(miles * (data.distance === "km" ? KM : 1) * 100) / 100);
+function typedDistance(value) {
+  const n = toNumber(value, 999);
+  return n ? Math.round((data.distance === "km" ? n / KM : n) * 10000) / 10000 : undefined;
+}
+// Cardio where distance makes sense. Ones you added yourself always get the box, since you may want it.
+const hasDistance = (e) => e.kind === "cardio" && (Boolean(e.mine) || /^(cardio|intervals)$|run|jog|walk|sprint|treadmill|bik|cycl|spin|row|ski|elliptical|swim|stroke|hike|ruck|kayak|canoe|paddle|skat|snowshoe|assault|track/i.test(e.name) && !/skateboard/i.test(e.name));
+
 // What we are looking at on the workout screen.
 let view = pickStart();
 let current = openWorkout(view.date, view.day);
@@ -323,11 +339,19 @@ function dropUndo() {
   if (undoAction) { undoAction = null; $("#toast").hidden = true; }
 }
 
+const isStarted = (w) => w.items.some((i) => i.sets.some((s) => s.done));
+// A workout takes its name from your split until you check the first set. Then it keeps it,
+// so renaming a day later doesn't rename what you already did.
+function nameWorkout() {
+  if (current.name) current.title = current.name;
+  else if (view.live && (!isStarted(current) || ["", "Workout", "Rest day"].includes(current.title))) current.title = titleOf(current.day, current.items);
+}
+
 function saveWorkout() {
   dropUndo();
   catchUp();
   current.updated = Date.now();
-  if (view.live || current.name) current.title = current.name || titleOf(current.day, current.items);
+  nameWorkout();
   data.workouts[current.date + "_" + current.day] = current;
   if (save() && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
@@ -365,7 +389,7 @@ function newItem(p, date, day) {
   const last = lastSession(p.name, date, day);
   const sets = Array.from({ length: p.sets }, (_, i) => {
     const before = lastSet(last, i);
-    return { w: before ? loadable(p.name, before.w) : null, r: before ? before.r : p.lo, rir: null, done: false };
+    return { w: before ? loadable(p.name, before.w) : null, r: before ? before.r : p.lo, rir: null, done: false, ...(before && before.d ? { d: before.d } : {}) };
   });
   return { name: p.name, lo: p.lo, hi: p.hi, rest: p.rest, ...(p.link ? { link: true } : {}), bumped: false, sets };
 }
@@ -470,12 +494,17 @@ function platesText(e, lb) {
 // A farmer's carry holds real weight. A plank only has weight added to your body.
 const isLoaded = (e) => e.kind === "weight" || (e.kind === "time" && [...PLATE_GEAR, "Kettlebell", "Plate", "Cable", "Machine", "Sandbag", "Sled", "Strongman", "Medicine ball"].includes(e.gear));
 
+// Lifts where you hold a single dumbbell or kettlebell. The others say "lb each".
+const isOneWeight = (e) => !/double|two-arm|gorilla|mixed/i.test(e.name) && (/\b(single|one|1)-arm|goblet|bottoms-up/i.test(e.name) || (e.gear === "Kettlebell"
+  ? !/farmer|lunge|split squat|step-up|curl|shrug|carry|march|bench press|floor press|romanian|calf|front squat|thruster|jump squat|z press|seated|skull|complex|long cycle/i.test(e.name)
+  : /pullover|swing|concentration|turkish|windmill|woodchop|side bend|russian twist|suitcase (carry|march)|waiter|hip thrust|glute bridge|frog pump|kickback$|leg curl|leg extension|preacher curl|snatch|^(seated )?dumbbell overhead (triceps )?extension|external rotation|leaning lateral|powell|trap-3|plank drag|jefferson|clamshell|single-leg|pronation|supination|deviation|cross-body dumbbell|kroc|deadstop|tripod|split-stance|elbow-out|bird dog|sumo dumbbell|counterbalance/i.test(e.name)));
+
 const repWord = (e) => ({ time: "sec", cardio: "min" })[e.kind] || "reps";
 
 // "135 lb × 5"
 function setText(e, s) {
   const reps = s.r === null ? "–" : s.r;
-  if (e.kind === "cardio") return reps + " min";
+  if (e.kind === "cardio") return reps + " min" + (s.d ? ` · ${shownDistance(s.d)} ${data.distance}` : "");
   const amount = e.kind === "time" ? reps + " sec" : reps;
   const unit = unitOf(e.name), weight = shown(e.name, s.w);
   if (e.kind === "assist") return `${weight ?? "–"} ${unit} help × ${amount}`;
@@ -653,6 +682,7 @@ setInterval(updateAwake, 15000);
 // ---------------------------------------------------------- 6 WORKOUT SCREEN
 
 function drawWorkout() {
+  nameWorkout();
   const today = dateKey();
   const isPast = current.date !== today;
   const sets = current.items.flatMap((i) => i.sets);
@@ -671,10 +701,11 @@ function drawWorkout() {
       ? `<a class="back" href="#workout" data-do="today">‹ Today</a>`
       : data.inOrder && !hasPlan() ? "" : `<div class="days">${days}</div>`}
     <header class="top">
-      <div><h1>${isPast ? niceDate(current.date) : dayName(current.day)}</h1><p>${esc(isPast ? current.title || dayName(current.day) : current.name || titleOf(current.day, current.items))}</p></div>
+      <div><h1>${isPast ? niceDate(current.date) : dayName(current.day)}</h1><p>${esc(current.title || (isPast ? dayName(current.day) : ""))}</p></div>
       ${sets.length ? `<p class="count">${done}/${sets.length} sets</p>` : ""}
       ${isPast || hasPlan() || isSaved() || current.items.length ? `<button class="icon" data-do="day-menu" aria-label="Options for this workout">•••</button>` : ""}
     </header>
+    ${current.note ? `<button class="mynote" data-do="workout-note">${esc(current.note)}</button>` : ""}
     ${isPast ? "" : damagedNote() + installNote() + backupNote()}
     ${current.items.length ? current.items.map((_, i) => cardHtml(i)).join("")
       : hasPlan() || isPast ? `<div class="empty"><h2>Nothing planned</h2><p>Pick another day above, or add an exercise.</p></div>`
@@ -706,10 +737,11 @@ const isSaved = () => Boolean(data.workouts[current.date + "_" + current.day]);
 function finishedHtml() {
   const ups = current.items.filter((i) => progress(i) === "up");
   const bests = current.items.flatMap((i) => { const e = info(i.name); const b = bestsIn(i); return b.length ? [{ name: i.name, text: setText(e, bestSet(e, b)) }] : []; });
-  return `<div class="note good"><h2>Workout complete</h2><p>${plural(current.items.flatMap((i) => i.sets).length, "set")}, all saved.</p>
+  return `<div class="note good"><h2>Workout complete</h2><p>${plural(current.items.flatMap((i) => i.sets).length, "set")}${lengthOf(current) ? ` in ${lengthOf(current)}` : ""}, all saved.</p>
     ${bests.length ? `<p>New best:</p><ul>${bests.map((b) => `<li><b>${esc(b.name)}</b>. ${b.text}</li>`).join("")}</ul>` : ""}
     ${ups.length ? `<p>Ready to go up next time:</p><ul>${ups.map((i) => `<li><b>${esc(i.name)}</b>. ${harderText(i.name, "next time", i.sets)}</li>`).join("")}</ul>`
-      : ""}</div>`;
+      : ""}
+    ${current.note ? "" : `<button data-do="workout-note">Add a note</button>`}</div>`;
 }
 
 // Only one exercise is open at a time: the one you tapped, or the next one to do.
@@ -758,9 +790,10 @@ function cardHtml(i) {
   const now = progress(item);
   if (now === "up") tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "next time", item.sets)}</p></div>`;
   else if (now === "ask") tip = `<div class="tip"><p>You hit the top reps on every set. Fill in reps left to see if it's time to go up.</p></div>`;
-  else if (last && !item.bumped && !weightChanged(item, last) && !item.sets.some((s) => s.done) && last.items.every((x) => progress(x) === "up")) {
+  else if (last && !item.bumped && !weightChanged(item, last) && !item.sets.some((s) => s.done) && last.items.every((x) => ["up", "ask"].includes(progress(x)))) {
+    const sure = last.items.every((x) => progress(x) === "up");
     const canApply = !HARDER_TIPS[item.name] && (e.kind === "weight" || e.kind === "assist") && last.sets.some((s) => s.w !== null);
-    tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "today", last.sets)}</p>
+    tip = `<div class="tip"><p>${sure ? `<b>Time to go up.</b> ${harderText(item.name, "today", last.sets)}` : "You hit the top reps on every set last time. If you had a rep or two left, go up today."}</p>
       ${canApply ? `<button data-do="bump" data-i="${i}">${e.kind === "assist" ? "−" : "+"}${stepOf(item.name)} ${unitOf(item.name)}</button>` : ""}</div>`;
   }
 
@@ -812,13 +845,14 @@ function setHtml(i, s, e, last, best) {
       <input id="${field}${i}-${s}" data-f="${field}" ${at} inputmode="${mode}" autocomplete="off" placeholder="–" value="${value ?? ""}">
       <button data-do="step" data-f="${field}" data-by="1" ${at} aria-label="More ${name}">+</button>
     </div>`;
-  const weightName = unitOf(e.name) + (e.kind === "assist" ? " of help" : !isLoaded(e) ? " added" : ["Dumbbell", "Kettlebell"].includes(e.gear) ? " each" : "");
+  const weightName = unitOf(e.name) + (e.kind === "assist" ? " of help" : !isLoaded(e) ? " added" : ["Dumbbell", "Kettlebell"].includes(e.gear) && !isOneWeight(e) ? " each" : "");
 
   return `<div class="set open ${set.done ? "done" : ""}">
     <button class="openhead" data-do="close" ${at}><b>${label}</b><span>${lastText}</span></button>
-    <div class="steppers ${isSimple(e) ? "one" : ""}">
+    <div class="steppers ${isSimple(e) && !hasDistance(e) ? "one" : ""}">
       ${isSimple(e) ? "" : stepper("w", weightName, shown(e.name, set.w), "decimal")}
       ${stepper("r", { time: "seconds", cardio: "minutes" }[e.kind] || "reps", set.r, "numeric")}
+      ${hasDistance(e) ? stepper("d", data.distance === "km" ? "km" : "miles", shownDistance(set.d), "decimal") : ""}
     </div>
     ${takesPlates(e) && barOf(e) !== null ? `<p class="plates">${platesText(e, set.w)}</p>` : ""}
     <div class="finish">
@@ -861,7 +895,7 @@ function changeNumber(i, s, field, value) {
     if (text) text.textContent = setText(e, set) + (set.done ? leftText(set) : "");
   });
   const box = card.querySelector(`input[data-f="${field}"][data-s="${s}"]`);
-  if (box && box !== document.activeElement) box.value = (field === "w" ? shown(item.name, value) : value) ?? "";
+  if (box && box !== document.activeElement) box.value = (field === "w" ? shown(item.name, value) : field === "d" ? shownDistance(value) : value) ?? "";
   const plates = card.querySelector(".plates");
   if (plates && field === "w") plates.textContent = platesText(e, value);
   // You changed the weight yourself, so take away the "+5" button.
@@ -882,12 +916,27 @@ function stepNumber(button) {
     const next = now === null && by > 0 && e.gear === "Barbell" && takesPlates(e) ? barOf(e) || normalBar(e.name) : nudge(e.name, shown(e.name, now) ?? 0, +by);
     return changeNumber(+i, +s, f, typedWeight(e.name, next));
   }
+  if (f === "d") return changeNumber(+i, +s, f, typedDistance(Math.max(0, (shownDistance(now) ?? 0) + 0.1 * by)));
   const step = e.kind === "time" || e.kind === "cardio" ? 5 : 1;
   changeNumber(+i, +s, f, toNumber((now ?? 0) + step * by, 999));
 }
 
 // Is this workout happening now, not an old one?
 const isNow = () => current.date === dateKey() || current.date === lateNightDate();
+
+// HOW LONG IT TOOK: the time between checking sets, added up. A gap of over an hour doesn't count,
+// so a set you forgot and check at home doesn't add hours. Long cardio gets the time it needs.
+function countTime(item, set) {
+  const gap = (Date.now() - current.checked) / 1000;
+  const most = 3600 + (info(item.name).kind === "cardio" ? (set.r || 0) * 60 : 0);
+  if (gap >= 1 && gap < most) current.seconds = Math.round((current.seconds || 0) + gap);
+  current.checked = Date.now();
+}
+// Under 5 minutes it's most likely someone filling in a workout afterwards, so say nothing.
+function lengthOf(w) {
+  const min = Math.round((w.seconds || 0) / 60);
+  return min < 5 ? "" : min < 60 ? min + " min" : `${Math.floor(min / 60)} h ${min % 60} min`;
+}
 
 function toggleDone(i, s) {
   const item = current.items[i];
@@ -900,6 +949,7 @@ function toggleDone(i, s) {
     setTimer(null);
   }
   set.done = !set.done;
+  if (set.done && live) countTime(item, set);
   delete view.open[i];
   // Finished this exercise? Move on to the next one that isn't.
   const next = [...current.items.keys()].map((n) => (i + n) % current.items.length).find((n) => !isFinished(current.items[n]));
@@ -996,11 +1046,11 @@ function calendarHtml() {
   const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
   const blanks = (first.getDay() + 6) % 7; // weeks start on Monday, like the plan
   const trained = {};
-  for (const w of workoutsDone()) trained[w.date] = w.day;
+  for (const w of workoutsDone()) (trained[w.date] = trained[w.date] || []).push(w.day);
   const cells = Array.from({ length: days }, (_, n) => {
     const key = dateKey(new Date(first.getFullYear(), first.getMonth(), n + 1, 12));
     return trained[key]
-      ? `<button data-do="open-past" data-date="${key}" data-day="${trained[key]}" aria-label="${n + 1}, open workout">${n + 1}</button>`
+      ? `<button data-do="${trained[key].length > 1 ? "which-past" : "open-past"}" data-date="${key}" data-day="${trained[key][0]}" aria-label="${n + 1}, open workout">${n + 1}</button>`
       : `<span ${key === dateKey() ? `class="now"` : ""}>${n + 1}</span>`;
   });
   return `<section class="card month"><div class="line">
@@ -1010,15 +1060,18 @@ function calendarHtml() {
     <div class="grid7">${"MTWTFSS".split("").map((d) => `<small>${d}</small>`).join("")}${"<i></i>".repeat(blanks)}${cells.join("")}</div></section>`;
 }
 
+function workoutRow(w) {
+  const sets = w.items.flatMap((i) => i.sets);
+  const count = sets.every((x) => x.done) ? plural(sets.length, "set") : `${sets.filter((x) => x.done).length} of ${plural(sets.length, "set")}`;
+  return `<button data-do="open-past" data-date="${w.date}" data-day="${w.day}"><b>${niceDate(w.date)}</b>
+    <small>${[esc(w.title || dayName(w.day) + " workout"), count, lengthOf(w)].filter(Boolean).join(" · ")}</small></button>`;
+}
+
 function workoutListHtml() {
   const all = workoutsDone().reverse(); // newest first
   return `${calendarHtml()}
     <button class="wide" data-do="add-past">Log a past workout</button>
-    <div class="list">${all.slice(0, workoutsShown).map((w) => {
-      const sets = w.items.flatMap((i) => i.sets);
-      return `<button data-do="open-past" data-date="${w.date}" data-day="${w.day}"><b>${niceDate(w.date)}</b>
-        <small>${esc(w.title || dayName(w.day) + " workout")} · ${sets.every((x) => x.done) ? plural(sets.length, "set") : `${sets.filter((x) => x.done).length} of ${plural(sets.length, "set")}`}</small></button>`;
-    }).join("")}
+    <div class="list">${all.slice(0, workoutsShown).map(workoutRow).join("")}
     ${all.length > workoutsShown ? `<button data-do="older">Show older (${all.length - workoutsShown} left)</button>` : ""}</div>`;
 }
 
@@ -1045,6 +1098,7 @@ function metricsFor(e, sessions) {
     const least = (sets) => { const v = sets.map((s) => shown(e.name, s.w)).filter((x) => x !== null); return v.length ? Math.min(...v) : null; };
     return [{ ...weight, label: "Least help", note: "Lower is better: less help from the machine.", get: least }, reps];
   }
+  if (e.kind === "cardio" && sessions.some((s) => s.sets.some((x) => x.d))) return [reps, { id: "distance", label: "Distance", unit: data.distance, note: "", get: best((s) => shownDistance(s.d)) }];
   return e.kind !== "cardio" && sessions.some((s) => s.sets.some((x) => x.w)) ? [reps, { ...weight, label: isLoaded(e) ? "Top weight" : "Added weight" }] : [reps];
 }
 
@@ -1059,12 +1113,14 @@ function drawExercise(name) {
   const points = sessions.map((s) => ({ date: s.date, value: metric.get(s.sets) })).filter((p) => p.value !== null);
   const last = sessions.at(-1);
   const top = isSimple(e) ? null : bestSet(e, sessions.flatMap((s) => s.sets).filter((s) => s.r && (s.w !== null || e.kind === "body" || e.kind === "time")));
-  const best = top && { set: top, date: sessions.find((s) => s.sets.includes(top)).date };
+  // Without weight and with weight can't be compared, so show the most reps and the most weight.
+  const long = top && !isLoaded(e) && e.kind !== "assist" ? [...sessions.flatMap((s) => s.sets)].filter((s) => s.r).sort((a, b) => b.r - a.r || (b.w ?? 0) - (a.w ?? 0))[0] : null;
+  const dateOf = (set) => niceDate(sessions.find((s) => s.sets.includes(set)).date);
   const goUp = last && last.items.every((i) => progress(i) === "up");
 
   $("#screen").innerHTML = `<a class="back" href="#history">‹ All exercises</a>
     <header class="top"><h1>${esc(name)}</h1></header>
-    ${best ? `<div class="note"><p>Best set: <b>${setText(e, best.set)}</b><br>${niceDate(best.date)}</p></div>` : ""}
+    ${top ? `<div class="note">${long && long.r > top.r && top.w ? `<p>${e.kind === "time" ? "Longest" : "Most reps"}: <b>${setText(e, long)}</b><br>${dateOf(long)}</p><p>Most weight: <b>${setText(e, top)}</b><br>${dateOf(top)}</p>` : `<p>Best set: <b>${setText(e, top)}</b><br>${dateOf(top)}</p>`}</div>` : ""}
     ${goUp ? `<div class="tip"><p><b>Time to go up.</b> ${harderText(name, "next time", last.sets)}</p></div>` : ""}
     ${points.length ? `<section class="chartbox">
       ${metrics.length > 1 ? `<div class="choice">${metrics.map((m) => `<button data-do="metric" data-id="${m.id}" aria-pressed="${m === metric}">${m.label}</button>`).join("")}</div>` : `<h2>${metric.label}</h2>`}
@@ -1183,9 +1239,10 @@ function drawSettings() {
     <section class="card"><h2>Look</h2>
       <div class="choice">${Object.entries(THEMES).map(([t, look]) => `<button data-do="theme" data-id="${t}" aria-pressed="${data.theme === t}">${look.name}</button>`).join("")}</div>
     </section>
-    <section class="card"><h2>Weights</h2>
+    <section class="card"><h2>Weights and distance</h2>
       <div class="choice">${Object.entries(UNITS).map(([u, name]) => `<button data-do="unit" data-u="${u}" aria-pressed="${data.unit === u}">${name}</button>`).join("")}</div>
       <p class="hint">Converts your history too. To change just one exercise, use its ••• menu.</p>
+      <div class="choice">${[["mi", "Miles"], ["km", "Kilometers"]].map(([u, name]) => `<button data-do="distance" data-u="${u}" aria-pressed="${data.distance === u}">${name}</button>`).join("")}</div>
     </section>
     <section class="card"><h2>Rest timer</h2>
       <div class="line"><span>New exercises</span>${bigStepper("default-rest", clock(data.rest))}</div>
@@ -1283,7 +1340,7 @@ function combine(mine, other) {
   const ids = {};
   for (const id of Object.keys(other.plan).filter(isSavedId)) {
     const mineToo = Object.keys(both.plan).find((x) => isSavedId(x) && sameName(both.titles[x], other.titles[id]));
-    ids[id] = mineToo || newSavedId(both.plan);
+    ids[id] = mineToo || newSavedId(both);
     if (!mineToo) { both.plan[ids[id]] = other.plan[id]; if (other.titles[id]) both.titles[ids[id]] = other.titles[id]; }
   }
   for (const [id, w] of Object.entries(other.workouts)) if (w.from && both.workouts[id] === w) both.workouts[id] = { ...w, from: ids[w.from] };
@@ -1597,6 +1654,7 @@ function showMenu(i) {
 function showDayMenu() {
   const isPast = current.date !== dateKey();
   showSheet(`<h2>${isPast ? niceDate(current.date) : dayName(current.day)}</h2>
+    ${current.items.length ? `<button class="wide" data-do="workout-note">${current.note ? "Edit note" : "Add a note"}</button>` : ""}
     ${isPast && isSaved() ? `<button class="wide" data-do="change-date">Change date</button>` : ""}
     ${isPast ? "" : `<a class="button wide" href="#plan/${current.day}">Edit the plan for ${dayName(current.day)}</a>`}
     ${isPast && current.items.length ? `<button class="wide" data-do="repeat-this">Do this again today</button>` : ""}
@@ -1630,14 +1688,13 @@ function showRepeat() {
     <button class="wide" data-do="close-sheet">Cancel</button>`);
 }
 
-// Puts a workout in today. If you already checked sets today, it goes below them.
-function useToday(name, items, from) {
+// Puts a workout in the one on screen. If you already checked sets there, it goes below them.
+function useWorkout(name, items, from) {
   closeSheet();
-  if (!view.live) { view = pickStart(); current = openWorkout(view.date, view.day); }
-  const started = current.items.some((i) => i.sets.some((s) => s.done));
+  const started = isStarted(current);
   delete view.focus;
   if (page().name !== "workout") location.hash = "#workout";
-  changeWithUndo(started ? `Added ${name} below` : `Today is ${name}`, () => {
+  changeWithUndo(started ? `Added ${name} below` : view.live ? `Today is ${name}` : `Filled in ${name}`, () => {
     const fresh = asPlan(items).map((p) => newItem(p, current.date, current.day));
     if (started) { current.items.push(...fresh); return; }
     current.items = fresh;
@@ -1664,7 +1721,7 @@ function changeSaved(change, message) {
   dropUndo();
   catchUp();
   const before = copy({ plan: data.plan, titles: data.titles });
-  const { name, from, title } = current;
+  const { date, day, name, from, title } = current;
   change();
   if (isSaved()) data.workouts[current.date + "_" + current.day] = current;
   save();
@@ -1672,8 +1729,11 @@ function changeSaved(change, message) {
   toast(message, () => {
     catchUp();
     Object.assign(data, before);
-    Object.assign(current, { name, from, title });
-    if (isSaved()) data.workouts[current.date + "_" + current.day] = current;
+    // You may be looking at another workout by now, so find the right one.
+    const id = date + "_" + day;
+    const w = current.date === date && current.day === day ? current : data.workouts[id];
+    if (w) Object.assign(w, { name, from, title });
+    if (data.workouts[id]) data.workouts[id] = w;
     save();
     draw();
   });
@@ -1713,6 +1773,14 @@ function showNote(i) {
   showSheet(`<h2>${esc(name)} note</h2>
     <textarea id="note" data-name="${esc(name)}" maxlength="500" rows="4" aria-label="Note" placeholder="Seat height, grip, what to watch for">${esc(data.notes[name] || "")}</textarea>
     <p class="hint">Saves as you type. Shows every time you do this exercise.</p>
+    <button class="main wide" data-do="close-sheet">Done</button>`);
+}
+
+// A note about one whole workout. Notes about an exercise are in its own menu and come back every time.
+function showWorkoutNote() {
+  showSheet(`<h2>Note for this workout</h2>
+    <textarea id="workout-note" maxlength="500" rows="4" aria-label="Note" placeholder="How it went, or anything to remember">${esc(current.note || "")}</textarea>
+    <p class="hint">Saves as you type. Stays with this workout only.</p>
     <button class="main wide" data-do="close-sheet">Done</button>`);
 }
 
@@ -1921,12 +1989,15 @@ function wordMatches(e, word) {
   return formsOf(word).some((t) => t.split(" ").every((part) => e.findAll.includes(squash(part))));
 }
 
+// A rare one that is just another name for a common one, like "Weighted pull-up", would split your
+// history in two. So the common one shows instead.
+const OTHER_NAMES = new Set(Object.values(ALSO).flatMap((names) => names.split(", ").map(squash)));
 function findExercises(typed) {
   const words = typed.toLowerCase().split(/[\s-]+/).filter((w) => squash(w)).map(fixTypo);
   const groups = GROUPS_FOR[words.join(" ")];
   const whole = squash(words.map((w) => SHORTHAND[w] || w).join(""));
   const singular = squash(words.map((w) => formsOf(w).at(-1)).join(""));
-  const found = picking.list.filter((e) => (!e.rare || [whole, singular, squash(typed)].includes(e.find)) &&
+  const found = picking.list.filter((e) => (!e.rare || (!OTHER_NAMES.has(e.find) && [whole, singular, squash(typed)].includes(e.find))) &&
     (picking.group === "All muscles" || e.group === picking.group) &&
     (picking.gear === "Any equipment" || e.gear === picking.gear || (picking.gear === "Other equipment" && !picking.gears.includes(e.gear))) &&
     (groups ? groups.includes(e.group) : words.every((w) => wordMatches(e, w))));
@@ -2034,7 +2105,7 @@ const actions = {
   "add-set": (d) => {
     const item = current.items[d.i];
     const from = item.sets.at(-1) || { w: null, r: item.lo };
-    item.sets.push({ w: from.w, r: from.r, rir: null, done: false });
+    item.sets.push({ w: from.w, r: from.r, rir: null, done: false, ...(from.d ? { d: from.d } : {}) });
     delete view.open[d.i];
     saveWorkout();
     drawWorkout();
@@ -2085,6 +2156,7 @@ const actions = {
     draw();
     if (d.i !== undefined) showMenu(+d.i);
   },
+  distance: (d) => { catchUp(); data.distance = d.u; save(); draw(); },
   "history-tab": (d) => { historyTab = d.id; draw(); },
   month: (d) => { monthBack = Math.max(0, monthBack + +d.by); draw(); },
   older: () => { workoutsShown += 60; draw(); },
@@ -2094,7 +2166,10 @@ const actions = {
     const date = pickedDate();
     if (!date) return;
     closeSheet();
-    if (isSavedId(day)) {
+    if (isSavedId(day) && date === dateKey()) {
+      restart();
+      useWorkout(titleOf(day), planFor(day), day);
+    } else if (isSavedId(day)) {
       // Any free slot on that date will do, so it never lands on a workout you already did.
       const taken = (d) => workoutsDone().some((w) => w.date === date && w.day === d);
       const slot = [weekdayOf(date), ...WEEK].find((d) => !taken(d));
@@ -2147,10 +2222,11 @@ const actions = {
     toast(`Saved for ${data.inOrder ? "" : "every "}${dayName(day)}`, () => { if (before) data.plan[day] = before; else delete data.plan[day]; save(); draw(); });
   },
   repeat: showRepeat,
-  "use-saved": (d) => useToday(titleOf(d.id), planFor(d.id), d.id),
-  "use-past": (d) => { const w = pastOnes[d.n]; useToday(w.title || dayName(w.day), w.items, sourceOf(w) === w.day ? null : w.from); },
-  "repeat-this": () => { const w = current; useToday(w.title || dayName(w.day), w.items, sourceOf(w) === w.day ? null : w.from); },
+  "use-saved": (d) => useWorkout(titleOf(d.id), planFor(d.id), d.id),
+  "use-past": (d) => { const w = pastOnes[d.n]; useWorkout(w.title || dayName(w.day), w.items, sourceOf(w) === w.day ? null : w.from); },
+  "repeat-this": () => { const w = current; view = pickStart(); current = openWorkout(view.date, view.day); useWorkout(w.title || dayName(w.day), w.items, sourceOf(w) === w.day ? null : w.from); },
   "save-workout": saveWorkoutAs,
+  "workout-note": showWorkoutNote,
   "save-name": () => {
     const name = $("#new-name").value.trim();
     if (name) nameAction(name); else $("#new-name").focus();
@@ -2211,6 +2287,9 @@ const actions = {
   theme: (d) => { catchUp(); data.theme = d.id; save(); draw(); },
   "more-sessions": () => { sessionsShown += 60; draw(); },
   metric: (d) => { metricId = d.id; draw(); },
+  // Two or more workouts on the day you tapped in the calendar.
+  "which-past": (d) => showSheet(`<h2>${niceDate(d.date)}</h2><div class="list">${workoutsDone().filter((w) => w.date === d.date).map(workoutRow).join("")}</div>
+    <button class="wide" data-do="close-sheet">Cancel</button>`),
   "open-past": (d) => { showWorkout(d.date, d.day); location.hash = "#workout"; },
   export: exportBackup,
   send: sendBackup,
@@ -2244,7 +2323,7 @@ document.addEventListener("pointerdown", () => { lastTouch = Date.now(); updateA
 
 document.addEventListener("input", (event) => {
   const box = event.target;
-  if (box.dataset.f) changeNumber(+box.dataset.i, +box.dataset.s, box.dataset.f, box.dataset.f === "w" ? typedWeight(current.items[box.dataset.i].name, box.value) : toNumber(box.value, 999));
+  if (box.dataset.f) changeNumber(+box.dataset.i, +box.dataset.s, box.dataset.f, box.dataset.f === "w" ? typedWeight(current.items[box.dataset.i].name, box.value) : box.dataset.f === "d" ? typedDistance(box.value) : toNumber(box.value, 999));
   if (box.id === "search") { picking.shown = PAGE; drawResults(); }
   if (box.id === "day-title") {
     dropUndo();
@@ -2259,6 +2338,10 @@ document.addEventListener("input", (event) => {
     if (weight === null) delete data.bars[name]; else data.bars[name] = weight;
     save();
     redrawCard(+box.dataset.i);
+  }
+  if (box.id === "workout-note") {
+    if (box.value.trim()) current.note = box.value; else delete current.note;
+    saveWorkout();
   }
   if (box.id === "note") {
     catchUp();
@@ -2317,7 +2400,7 @@ window.addEventListener("hashchange", () => {
   scrollTo(0, 0);
 });
 // A note may have changed, so show it on the workout screen.
-$("#sheet").addEventListener("close", () => { if (page().name === "workout" && $("#note")) drawWorkout(); });
+$("#sheet").addEventListener("close", () => { if (page().name === "workout" && $("#note, #workout-note")) drawWorkout(); });
 window.addEventListener("resize", () => { if (page().name === "history") draw(); });
 
 // Coming back to the app: if it's a new day, show the new day's workout.

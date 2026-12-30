@@ -367,7 +367,7 @@ function drawWorkout() {
       : `<div class="days">${days}</div>`}
     <header class="top">
       <div><h1>${DAY_NAMES[current.day]}</h1><p>${PLAN[current.day].title}</p></div>
-      ${sets.length ? `<p class="count"><b>${done}</b> of ${sets.length}<br>sets done</p>` : ""}
+      ${sets.length ? `<div class="count">${lifterHtml(done, sets.length)}<p><b>${done}</b> of ${sets.length} sets</p></div>` : ""}
     </header>
     ${isPast ? "" : installNote() + backupNote()}
     ${current.items.length ? current.items.map((_, i) => cardHtml(i)).join("")
@@ -405,11 +405,11 @@ function cardHtml(i) {
 
   let tip = "";
   const now = progress(item);
-  if (now === "up") tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "next time")}</p></div>`;
+  if (now === "up") tip = `<div class="tip"><p><b>Level up!</b> ${harderText(item.name, "next time")}</p></div>`;
   else if (now === "ask") tip = `<div class="tip"><p>You hit the top reps on every set. Tap a set and fill in reps left to see if it's time to go up.</p></div>`;
   else if (last && !item.bumped && !weightChanged(item, last) && !item.sets.some((s) => s.done) && last.items.every((x) => progress(x) === "up")) {
     const canApply = (e.kind === "weight" || e.kind === "assist") && last.sets.some((s) => s.w !== null);
-    tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "today")}</p>
+    tip = `<div class="tip"><p><b>Level up!</b> ${harderText(item.name, "today")}</p>
       ${canApply ? `<button data-do="bump" data-i="${i}">${e.kind === "assist" ? "−" : "+"}${stepOf(item.name)} lb</button>` : ""}</div>`;
   }
 
@@ -643,7 +643,7 @@ function drawExercise(name) {
 
   $("#screen").innerHTML = `<a class="back" href="#history">‹ All exercises</a>
     <header class="top"><h1>${esc(name)}</h1></header>
-    ${goUp ? `<div class="tip"><p><b>Time to go up.</b> ${harderText(name, "next time")}</p></div>` : ""}
+    ${goUp ? `<div class="tip"><p><b>Level up!</b> ${harderText(name, "next time")}</p></div>` : ""}
     ${points.length ? `<section class="chartbox">
       ${metrics.length > 1 ? `<div class="choice">${metrics.map((m) => `<button data-do="metric" data-id="${m.id}" aria-pressed="${m === metric}">${m.label}</button>`).join("")}</div>` : `<h2>${metric.label}</h2>`}
       <p class="readout" aria-live="polite"></p>

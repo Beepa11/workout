@@ -164,3 +164,78 @@ dialog.full { height: 100dvh; max-height: 100dvh; margin: 0 auto; border-radius:
 .own p { grid-column: 1 / -1; }
 
 @media (prefers-reduced-motion: reduce) { #timer .drain { transition: none; } }
+
+/* ---------------------------------------------------------------- PIXEL LOOK */
+@font-face { font-family: Pixel; src: url(pixel-font.woff2); font-weight: 400 700; }
+@font-face { font-family: PixelTitle; src: url(pixel-title.woff2); font-weight: 700; }
+:root {
+  --back: #45373f; --card: #655561; --raised: #d3cbbe; --line: #45373f;
+  --text: #ffffff; --soft: #ded3da; --ink: #000000; --bar: #7c909f;
+  --main: #fbf236; --on-main: #000; --good: #99e550; --chart: #5fcde4; --bad: #ac3232;
+}
+body { font-family: Pixel, sans-serif; font-size: 21px; line-height: 1.25; }
+h1 { font-family: PixelTitle, sans-serif; font-size: 34px; }
+h2 { font-size: 26px; }
+small, .stepper label, .rir span, .summary .n { font-size: 19px; }
+.hint, .top p, .cardtop p, .card > p, .openhead span { font-size: 20px; }
+
+/* The outline: four shadows leave the corner pixel empty, like a pixel-art button. */
+button, .button, input, select, textarea, .card, .note, .chartbox, .tip, #toast, .list > a, .list > button {
+  border: 0; border-radius: 0;
+  box-shadow: 0 -2px 0 #000, 0 2px 0 #000, -2px 0 0 #000, 2px 0 0 #000;
+}
+button, .button { background: var(--raised); color: #000; font-weight: 700; box-shadow: 0 -2px 0 #000, 0 2px 0 #000, -2px 0 0 #000, 2px 0 0 #000, inset 2px 2px 0 #fff, inset -2px -4px 0 #968a7c; }
+button:active, .button:active { filter: none; transform: translateY(2px); box-shadow: 0 -2px 0 #000, 0 2px 0 #000, -2px 0 0 #000, 2px 0 0 #000, inset 2px 4px 0 #968a7c; }
+.main, .donebtn { background: var(--main); box-shadow: 0 -2px 0 #000, 0 2px 0 #000, -2px 0 0 #000, 2px 0 0 #000, inset 2px 2px 0 #fff, inset -2px -4px 0 #d9a066; }
+input, select, textarea { background: #fff; color: #000; }
+[aria-pressed="true"]:not(.day), .day.on { background: var(--bar); color: #fff; box-shadow: 0 -2px 0 #000, 0 2px 0 #000, -2px 0 0 #000, 2px 0 0 #000, inset 2px 4px 0 #56697a; }
+.done .check, .done .donebtn { background: var(--good); color: #000; }
+.danger { color: #8a1f1f; }
+
+.days { gap: 6px; }
+.day { background: var(--raised); color: #000; font-size: 21px; }
+.top { align-items: center; }
+.count { display: grid; justify-items: center; }
+.lifter { display: block; width: 140px; }
+.lifter.happy { animation: hop .6s steps(2) infinite; }
+@keyframes hop { 50% { transform: translateY(-7px); } }
+
+/* Every exercise is a little window with a title bar. */
+.card, .note, .chartbox { padding: 12px; margin-bottom: 18px; }
+.card .cardtop { margin: -12px -12px 12px; padding: 6px 6px 6px 12px; background: var(--bar); box-shadow: 0 2px 0 #000, inset 0 2px 0 #a9b9c4; align-items: center; }
+.cardtop p { color: #fff; }
+.icon { width: 48px; min-height: 44px; background: var(--raised); color: #000; }
+.card.finished .cardtop { background: #37946e; box-shadow: 0 2px 0 #000, inset 0 2px 0 #6abe30; }
+.card.finished .cardtop h2::after { color: #fff; }
+.set, .setcount { border-top-width: 2px; }
+.setcount { padding-top: 14px; }
+.setcount button { border: 0; background: var(--raised); font-weight: 700; }
+.summary, .openhead { background: none; color: var(--text); box-shadow: none !important; }
+.check { background: #fff; color: #000; border: 0; font-size: 26px; box-shadow: 0 -2px 0 #000, 0 2px 0 #000, -2px 0 0 #000, 2px 0 0 #000; }
+.done .check { box-shadow: 0 -2px 0 #000, 0 2px 0 #000, -2px 0 0 #000, 2px 0 0 #000, inset 2px 2px 0 #fff, inset -2px -4px 0 #6abe30; }
+.stepper { gap: 0 2px; }
+.stepper button, .stepper button:last-child, .stepper input { border-radius: 0; }
+.stepper input { font-size: 30px; }
+.summary b { font-size: 24px; }
+.donebtn { font-size: 24px; }
+.setcount button { font-size: 19px; }
+#timer b { font-size: 38px; }
+#chart text { font-size: 17px; }
+.cardtop + .set, .tip + .set { border-top: 0; }
+.rir { gap: 6px; }
+.donebtn i { border-radius: 0; background: #fff; font-family: Pixel; }
+.tip, .note.good { background: #37946e; }
+.tip button { background: var(--good); }
+.mynote { background: #fff; color: #000; font-weight: 400; box-shadow: 0 -2px 0 #000, 0 2px 0 #000, -2px 0 0 #000, 2px 0 0 #000; }
+#bottom { background: var(--back); border-top: 2px solid #000; }
+nav { border: 0; gap: 4px; padding: 0 8px; }
+nav a { background: var(--raised); color: #000; font-weight: 700; margin-bottom: 6px; box-shadow: 0 2px 0 #000, -2px 0 0 #000, 2px 0 0 #000, inset 2px 0 0 #fff, inset -2px -4px 0 #968a7c; }
+nav a[aria-current] { background: var(--bar); color: #fff; box-shadow: 0 2px 0 #000, -2px 0 0 #000, 2px 0 0 #000; }
+#timer { background: #222034; border-bottom: 2px solid #000; }
+#timer .drain { background: #5b6ee1; }
+#timer button { background: var(--raised); }
+#timer[data-mode="over"] button { color: #000; }
+#toast { background: var(--main); color: #000; }
+dialog { border-radius: 0; background: var(--card); border-top: 2px solid #000; }
+#chart circle, #chart text { shape-rendering: crispEdges; }
+@media (prefers-reduced-motion: reduce) { .lifter.happy { animation: none; } }

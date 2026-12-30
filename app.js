@@ -56,7 +56,10 @@ const THEMES = {
   dark: { name: "Dark", bar: "#202125" },
 };
 
-const emptyData = () => ({ version: VERSION, workouts: {}, plan: {}, titles: {}, inOrder: false, custom: [], notes: {}, steps: {}, kgSteps: {}, bars: {}, unit: "lb", units: {}, theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
+// data.plan and data.titles hold a list of exercises and a name for each day of the week. Workouts you
+// save on their own are kept there too, under "s1", "s2" and so on, so the same screens can edit them.
+const isSavedId = (id) => /^s\d+$/.test(id);
+const emptyData = () => ({ version: VERSION, workouts: {}, plan: {}, titles: {}, inOrder: false, splits: [], custom: [], notes: {}, steps: {}, kgSteps: {}, bars: {}, unit: "lb", units: {}, theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
 let sessionIndex = null; // see sessionsOf
 let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
 let skipped = 0; // how many damaged workouts cleanData left out
@@ -138,6 +141,8 @@ function cleanData(raw) {
       date: w.date,
       day: w.day,
       updated: time(w.updated) ?? 0,
+      ...(title(w.name) ? { name: title(w.name) } : {}), // a saved or repeated workout, instead of the plan for that day
+      ...(isSavedId(w.from) ? { from: w.from } : {}),
       title: (title(w.title) === "Rest day" ? "Workout" : title(w.title)) || (old && old.titles[w.day]) || "",
       items: list(w.items).filter((i) => i && i.name).map((i) => ({
         ...cleanItem(i),
@@ -148,12 +153,17 @@ function cleanData(raw) {
       })),
     };
   }
-  for (const day of WEEK) {
-    if (raw.plan && Array.isArray(raw.plan[day])) {
-      clean.plan[day] = raw.plan[day].filter((i) => i && i.name).map((i) => ({ ...cleanItem(i), sets: toNumber(i.sets, 20) || 1 }));
+  const cleanPlan = (from, days, into) => {
+    for (const day of days) {
+      if (from.plan && Array.isArray(from.plan[day])) {
+        into.plan[day] = from.plan[day].filter((i) => i && i.name).map((i) => ({ ...cleanItem(i), sets: toNumber(i.sets, 20) || 1 }));
+      }
+      if (from.titles && title(from.titles[day])) into.titles[day] = title(from.titles[day]);
     }
-  }
-  if (raw.titles) for (const day of WEEK) if (title(raw.titles[day])) clean.titles[day] = title(raw.titles[day]);
+    return into;
+  };
+  cleanPlan(raw, [...WEEK, ...Object.keys(raw.plan || {}).filter(isSavedId)], clean);
+  clean.splits = list(raw.splits).filter((x) => x && title(x.name)).map((x) => cleanPlan(x, WEEK, { name: title(x.name), inOrder: Boolean(x.inOrder), plan: {}, titles: {} }));
   clean.inOrder = Boolean(raw.inOrder);
   clean.custom = list(raw.custom).filter((c) => c && c.name).map((c) => ({
     name: String(c.name).slice(0, 80),
@@ -220,10 +230,15 @@ const dayLabel = (day) => dayName(day) + (data.titles[day] ? ": " + data.titles[
 const titleOf = (day, items = planFor(day)) => data.titles[day] || (items.length ? "Workout" : hasPlan() ? "Rest day" : "");
 const plannedDays = () => WEEK.filter((day) => planFor(day).length);
 const hasPlan = () => plannedDays().length > 0;
+const savedIds = () => Object.keys(data.plan).filter((id) => isSavedId(id) && (planFor(id).length || data.titles[id]));
+const newSavedId = (plan = data.plan) => "s" + (Math.max(0, ...Object.keys(plan).filter(isSavedId).map((id) => +id.slice(1))) + 1);
+// Only the days of the week, without the saved workouts.
+const weekOf = (from) => ({ inOrder: from.inOrder, plan: Object.fromEntries(WEEK.map((d) => [d, asPlan(from.plan[d] || [])])), titles: Object.fromEntries(WEEK.filter((d) => from.titles[d]).map((d) => [d, from.titles[d]])) });
 
 // Two kinds of schedule. Fixed days: Monday's workout is always on Monday.
 // In order: Day 1, Day 2, Day 3 and so on, whatever day you train. Skipping a day skips nothing.
 function dayName(day) {
+  if (isSavedId(day)) return "Saved workout";
   if (!data.inOrder) return DAY_NAMES[day];
   const n = (hasPlan() ? plannedDays() : WEEK).indexOf(day);
   return n < 0 ? "Empty day" : "Day " + (n + 1);
@@ -234,7 +249,7 @@ function dayFor(date) {
   const days = plannedDays();
   if (!data.inOrder) return weekdayOf(date);
   if (!days.length) return WEEK[0];
-  const last = workoutsDone().filter((w) => w.date < date).pop();
+  const last = workoutsDone().filter((w) => w.date < date && !w.name).pop(); // a saved workout is an extra, so your place in line stays
   if (!last) return days[0];
   return days.find((d) => WEEK.indexOf(d) > WEEK.indexOf(last.day)) || days[0];
 }
@@ -312,7 +327,7 @@ function saveWorkout() {
   dropUndo();
   catchUp();
   current.updated = Date.now();
-  if (view.live) current.title = titleOf(current.day, current.items);
+  if (view.live || current.name) current.title = current.name || titleOf(current.day, current.items);
   data.workouts[current.date + "_" + current.day] = current;
   if (save() && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
@@ -479,10 +494,12 @@ function targetText(item) {
   return `${plural(item.sets.length, "set")} of ${range} ${repWord(e)}${e.each ? " each side" : ""}`;
 }
 
-function changedFromPlan() {
-  const shape = (items) => JSON.stringify(items.map((i) => [i.name, Array.isArray(i.sets) ? i.sets.length : i.sets, i.lo, i.hi, i.rest, Boolean(i.link)]));
-  return shape(current.items) !== shape(planFor(current.day));
-}
+// The parts of a workout that make it a plan: exercises, sets, reps and rest. Not the weights.
+const asPlan = (items) => items.map((i) => ({ name: i.name, sets: Array.isArray(i.sets) ? i.sets.length : i.sets, lo: i.lo, hi: i.hi, rest: i.rest, ...(i.link ? { link: true } : {}) }));
+const samePlan = (a, b) => JSON.stringify(asPlan(a)) === JSON.stringify(asPlan(b));
+// The plan today's workout came from: a saved workout, or this day of your split.
+const sourceOf = (w) => (w.from && data.plan[w.from] ? w.from : w.day);
+const changedFromPlan = () => !samePlan(current.items, planFor(sourceOf(current)));
 
 // -------------------------------------------------------------- 4 REST TIMER
 // We store the finish time, so the timer stays right even if the app reloads.
@@ -654,9 +671,9 @@ function drawWorkout() {
       ? `<a class="back" href="#workout" data-do="today">‹ Today</a>`
       : data.inOrder && !hasPlan() ? "" : `<div class="days">${days}</div>`}
     <header class="top">
-      <div><h1>${isPast ? niceDate(current.date) : dayName(current.day)}</h1><p>${esc(isPast ? current.title || dayName(current.day) : titleOf(current.day, current.items))}</p></div>
+      <div><h1>${isPast ? niceDate(current.date) : dayName(current.day)}</h1><p>${esc(isPast ? current.title || dayName(current.day) : current.name || titleOf(current.day, current.items))}</p></div>
       ${sets.length ? `<p class="count">${done}/${sets.length} sets</p>` : ""}
-      ${isPast || hasPlan() || isSaved() ? `<button class="icon" data-do="day-menu" aria-label="Options for this workout">•••</button>` : ""}
+      ${isPast || hasPlan() || isSaved() || current.items.length ? `<button class="icon" data-do="day-menu" aria-label="Options for this workout">•••</button>` : ""}
     </header>
     ${isPast ? "" : damagedNote() + installNote() + backupNote()}
     ${current.items.length ? current.items.map((_, i) => cardHtml(i)).join("")
@@ -665,10 +682,22 @@ function drawWorkout() {
          <a class="button main wide" href="#plan">Build my split</a></div>`}
     ${workoutFinished() ? finishedHtml() : ""}
     <button class="wide" data-do="add">Add exercises</button>
-    ${!isPast && current.items.length && changedFromPlan()
-      ? `<div class="note"><p>You changed this workout, just for today.</p>
-         <button data-do="keep-plan">${data.inOrder ? "Always use this for" : "Use this every"} ${dayName(current.day)}</button></div>` : ""}`;
+    ${!current.items.length && canRepeat() ? `<button class="wide" data-do="repeat">Repeat a workout</button>` : ""}
+    ${isPast ? "" : changedHtml()}`;
   updateAwake();
+}
+
+// When today's workout is not what was planned: keep the change, or save it as its own workout.
+function changedHtml() {
+  if (!current.items.length || !changedFromPlan()) return "";
+  if (sourceOf(current) !== current.day) {
+    return `<div class="note"><p>This is different from your saved ${esc(titleOf(current.from))}.</p><button data-do="update-saved">Update the saved one</button></div>`;
+  }
+  const known = savedIds().some((id) => samePlan(planFor(id), current.items));
+  if (current.name && known) return "";
+  return `<div class="note"><p>${planFor(current.day).length && !current.name ? "You changed this workout, just for today." : "This workout is just for today."}</p>
+    ${current.name ? "" : `<button data-do="keep-plan">${data.inOrder ? "Always use this for" : "Use this every"} ${dayName(current.day)}</button>`}
+    ${known ? "" : `<button data-do="save-workout">Save it to use again</button>`}</div>`;
 }
 
 // Has anything been changed in this workout yet?
@@ -1140,6 +1169,7 @@ function drawSettings() {
     <section class="card"><h2>My split</h2>
       <p>${hasPlan() ? plannedDays().map((d) => esc(data.titles[d] || dayName(d))).join(", ") : "Nothing planned yet."}</p>
       <a class="button wide" href="#plan">Edit my split</a>
+      <p class="hint">Saved workouts and splits are in there too.</p>
     </section>
     <section class="card"><h2>Backup</h2>
       <p>${plural(done.length, "workout")}, only on this phone. ${data.lastExport ? "Last backup: " + niceDate(dateKey(new Date(data.lastExport))) + "." : "No backup yet."}</p>
@@ -1232,6 +1262,8 @@ async function importBackup(file) {
 }
 let combineAction = null;
 
+const sameName = (a, b) => (a || "").trim().toLowerCase() === (b || "").trim().toLowerCase();
+
 // Adds the workouts, exercises and notes from a backup to what is on this phone.
 function combine(mine, other) {
   const both = copy(mine);
@@ -1240,14 +1272,29 @@ function combine(mine, other) {
   }
   for (const c of other.custom) if (!both.custom.some((m) => m.name === c.name)) both.custom.push(c);
   for (const what of ["notes", "steps", "kgSteps", "bars", "units"]) both[what] = { ...other[what], ...both[what] };
-  if (!WEEK.some((day) => (both.plan[day] || []).length)) Object.assign(both, { plan: other.plan, titles: other.titles, inOrder: other.inOrder });
+  if (!WEEK.some((day) => (both.plan[day] || []).length)) {
+    const week = weekOf(other);
+    for (const day of WEEK) delete both.titles[day];
+    Object.assign(both.plan, week.plan);
+    Object.assign(both.titles, week.titles);
+    both.inOrder = week.inOrder;
+  }
+  // Saved workouts and splits you already have, by name, stay as they are.
+  const ids = {};
+  for (const id of Object.keys(other.plan).filter(isSavedId)) {
+    const mineToo = Object.keys(both.plan).find((x) => isSavedId(x) && sameName(both.titles[x], other.titles[id]));
+    ids[id] = mineToo || newSavedId(both.plan);
+    if (!mineToo) { both.plan[ids[id]] = other.plan[id]; if (other.titles[id]) both.titles[ids[id]] = other.titles[id]; }
+  }
+  for (const [id, w] of Object.entries(other.workouts)) if (w.from && both.workouts[id] === w) both.workouts[id] = { ...w, from: ids[w.from] };
+  for (const x of other.splits) if (!both.splits.some((m) => sameName(m.name, x.name))) both.splits.push(x);
   return both;
 }
 
 // Swaps in other data. What was here is kept as a safety copy first.
 async function replaceData(next, message) {
   catchUp();
-  if (workoutsDone().length || hasPlan()) await keepCopy("before", JSON.stringify(data));
+  if (workoutsDone().length || hasPlan() || savedIds().length) await keepCopy("before", JSON.stringify(data));
   const before = data;
   data = next;
   if (!save()) { data = before; return; }
@@ -1368,7 +1415,7 @@ const planLine = (p) => {
 };
 
 function drawPlan(day) {
-  if (!WEEK.includes(day)) {
+  if (!WEEK.includes(day) && !(isSavedId(day) && data.plan[day])) {
     $("#screen").innerHTML = `<a class="back" href="#settings">‹ Settings</a>
       <header class="top"><h1>My split</h1></header>
       <p class="hint">Tap a day to fill it. Drag to move it.</p>
@@ -1378,22 +1425,32 @@ function drawPlan(day) {
         <div class="choice">${[[false, "Fixed days"], [true, "In order"]].map(([on, label]) => `<button data-do="schedule" data-on="${on ? 1 : ""}" aria-pressed="${data.inOrder === on}">${label}</button>`).join("")}</div>
         <p class="hint">${data.inOrder ? "The app opens the next workout in line, whatever day it is. Miss a day and nothing is skipped." : "Each workout stays on its weekday, even if you miss one."}</p>
       </section>
-      ${hasPlan() ? `<button class="wide danger" data-do="clear-week">Clear the whole week</button>` : ""}`;
+      ${hasPlan() ? `<button class="wide danger" data-do="clear-week">Clear the whole week</button>` : ""}
+      <h2 class="listhead">Saved workouts</h2>
+      <p class="hint">Do these on any day, whatever your split is.</p>
+      <div class="list">${savedIds().map((id) => `<a href="#plan/${id}"><b>${esc(titleOf(id))}</b><small>${plural(planFor(id).length, "exercise")}</small></a>`).join("")}</div>
+      <button class="wide" data-do="new-saved">New saved workout</button>
+      <h2 class="listhead">Saved splits</h2>
+      <p class="hint">Try a new split and come back to this one later.</p>
+      <div class="list">${data.splits.map((x, n) => `<button data-do="split" data-n="${n}"><b>${esc(x.name)}</b><small>${plural(plannedIn(x), "day")}${isCurrentSplit(x) ? " · in use" : ""}</small></button>`).join("")}</div>
+      ${hasPlan() && !data.splits.some(isCurrentSplit) ? `<button class="wide" data-do="save-split">Save this split</button>` : ""}`;
     return;
   }
   const list = planFor(day);
-  const others = WEEK.filter((d) => d !== day && planFor(d).length);
+  const saved = isSavedId(day);
+  const others = [...WEEK, ...savedIds()].filter((d) => d !== day && planFor(d).length);
   $("#screen").innerHTML = `<a class="back" href="#plan">‹ My split</a>
     <header class="top"><h1>${dayName(day)}</h1></header>
-    <section class="card"><label for="day-title">Name of this day</label>
-      <input id="day-title" data-day="${day}" maxlength="30" autocomplete="off" placeholder="${list.length ? "Workout" : "Rest day"}" value="${esc(data.titles[day] || "")}">
+    <section class="card"><label for="day-title">${saved ? "Name" : "Name of this day"}</label>
+      <input id="day-title" data-day="${day}" maxlength="30" autocomplete="off" placeholder="${list.length || saved ? "Workout" : "Rest day"}" value="${esc(data.titles[day] || "")}">
     </section>
     <div class="list" data-sort="${day}">${list.map((p, i) => `<div class="sort" data-id="${i}"><button data-do="plan-item" data-day="${day}" data-i="${i}"><b>${esc(p.name)}</b>
       <small>${groupOf(list, i).length > 1 ? "Superset · " : ""}${planLine(p)} · rest ${clock(p.rest)}</small></button>${GRIP}</div>`).join("")}</div>
     <button class="main wide" data-do="plan-add" data-day="${day}">Add exercises</button>
-    ${others.length ? `<span class="pop wide"><select id="copy-day" data-day="${day}" aria-label="Copy another day"><option value="">Copy another day here</option>
-      ${others.map((d) => `<option value="${d}">${esc(dayLabel(d))}</option>`).join("")}</select></span>` : ""}
-    ${list.length ? `<button class="wide danger" data-do="plan-clear" data-day="${day}">${data.inOrder ? "Clear this day" : "Make it a rest day"}</button>` : ""}`;
+    ${others.length ? `<span class="pop wide"><select id="copy-day" data-day="${day}" aria-label="Copy a workout here"><option value="">Copy a workout here</option>
+      ${others.map((d) => `<option value="${d}">${esc(isSavedId(d) ? titleOf(d) : dayLabel(d))}</option>`).join("")}</select></span>` : ""}
+    ${saved ? `<button class="wide danger" data-do="delete-saved" data-id="${day}">Delete saved workout</button>`
+      : list.length ? `<button class="wide danger" data-do="plan-clear" data-day="${day}">${data.inOrder ? "Clear this day" : "Make it a rest day"}</button>` : ""}`;
 }
 
 // Drag a row by its grip. The other rows step aside as you go.
@@ -1427,7 +1484,7 @@ function endDrag(event) {
   if (day !== "week") return changePlan(() => { data.plan[day] = keepLinks(data.plan[day], ids.map((i) => data.plan[day][i])); }, "Order changed");
   changePlan(() => {
     const { plan, titles } = copy({ plan: data.plan, titles: data.titles });
-    data.titles = {};
+    for (const d of WEEK) delete data.titles[d];
     ids.forEach((from, n) => { data.plan[WEEK[n]] = plan[from]; if (titles[from]) data.titles[WEEK[n]] = titles[from]; });
   }, "Days moved");
 }
@@ -1438,7 +1495,7 @@ document.addEventListener("pointercancel", endDrag);
 function changePlan(change, message) {
   dropUndo();
   catchUp();
-  const before = copy({ plan: data.plan, titles: data.titles });
+  const before = copy({ plan: data.plan, titles: data.titles, inOrder: data.inOrder, splits: data.splits });
   const untouched = !changedFromPlan();
   for (const day of WEEK) data.plan[day] = planFor(day);
   change();
@@ -1460,7 +1517,15 @@ function changePlan(change, message) {
 // Rebuild the open workout from the new split, unless you already started or changed it.
 function refreshToday(untouched) {
   const id = current.date + "_" + current.day;
-  if (view.live && untouched && !current.items.some((i) => i.sets.some((s) => s.done)) && data.workouts[id]) { delete data.workouts[id]; save(); }
+  if (view.live && current.name && untouched && data.plan[current.from] && !current.items.some((i) => i.sets.some((s) => s.done))) {
+    current = openWorkout(view.date, view.day);
+    current.items = planFor(current.from).map((p) => newItem(p, current.date, current.day));
+    current.name = current.title = titleOf(current.from);
+    view.open = {};
+    save();
+    return;
+  }
+  if (view.live && !current.name && untouched && !current.items.some((i) => i.sets.some((s) => s.done)) && data.workouts[id]) { delete data.workouts[id]; save(); }
   if (view.live && !data.workouts[id]) view = pickStart();
   current = openWorkout(view.date, view.day);
   view.open = {};
@@ -1534,8 +1599,113 @@ function showDayMenu() {
   showSheet(`<h2>${isPast ? niceDate(current.date) : dayName(current.day)}</h2>
     ${isPast && isSaved() ? `<button class="wide" data-do="change-date">Change date</button>` : ""}
     ${isPast ? "" : `<a class="button wide" href="#plan/${current.day}">Edit the plan for ${dayName(current.day)}</a>`}
+    ${isPast && current.items.length ? `<button class="wide" data-do="repeat-this">Do this again today</button>` : ""}
+    ${!isPast && canRepeat() ? `<button class="wide" data-do="repeat">Repeat a workout</button>` : ""}
+    ${current.items.length ? `<button class="wide" data-do="save-workout">Save it to use again</button>` : ""}
     ${isSaved() ? `<button class="wide danger" data-do="delete-workout">${isPast ? "Delete this workout" : "Start today over"}</button>` : ""}
     <button class="main wide" data-do="close-sheet">Close</button>`);
+}
+
+// SAVED AND REPEATED WORKOUTS. The weights always come from your history, never from the saved workout.
+const canRepeat = () => savedIds().length > 0 || workoutsDone().some((w) => w !== data.workouts[current.date + "_" + current.day]);
+const plannedIn = (split) => WEEK.filter((d) => (split.plan[d] || []).length).length;
+const isCurrentSplit = (x) => JSON.stringify(weekOf(x)) === JSON.stringify(weekOf(data));
+
+// Your saved workouts, then the last different ones you did.
+let pastOnes = [];
+function showRepeat() {
+  pastOnes = [];
+  const known = savedIds().map(planFor);
+  for (const w of workoutsDone().reverse()) {
+    if (w.date === current.date && w.day === current.day) continue;
+    if (known.some((k) => samePlan(k, w.items))) continue;
+    known.push(w.items);
+    pastOnes.push(w);
+    if (pastOnes.length === 10) break;
+  }
+  const saved = savedIds().filter((id) => planFor(id).length);
+  showSheet(`<h2>Repeat a workout</h2>
+    <div class="list">${saved.length ? `<h3>Saved</h3>${saved.map((id) => `<button data-do="use-saved" data-id="${id}"><b>${esc(titleOf(id))}</b><small>${plural(planFor(id).length, "exercise")}</small></button>`).join("")}` : ""}
+    ${pastOnes.length ? `<h3>From your history</h3>${pastOnes.map((w, n) => `<button data-do="use-past" data-n="${n}"><b>${esc(w.title || dayName(w.day))}</b><small>${niceDate(w.date)} · ${plural(w.items.length, "exercise")}</small></button>`).join("")}` : ""}</div>
+    <button class="wide" data-do="close-sheet">Cancel</button>`);
+}
+
+// Puts a workout in today. If you already checked sets today, it goes below them.
+function useToday(name, items, from) {
+  closeSheet();
+  if (!view.live) { view = pickStart(); current = openWorkout(view.date, view.day); }
+  const started = current.items.some((i) => i.sets.some((s) => s.done));
+  delete view.focus;
+  if (page().name !== "workout") location.hash = "#workout";
+  changeWithUndo(started ? `Added ${name} below` : `Today is ${name}`, () => {
+    const fresh = asPlan(items).map((p) => newItem(p, current.date, current.day));
+    if (started) { current.items.push(...fresh); return; }
+    current.items = fresh;
+    current.name = name;
+    if (from) current.from = from; else delete current.from;
+  });
+  scrollTo(0, 0);
+}
+
+// Asks for a name. If you already have one with that name, it asks before replacing it.
+let nameAction = null;
+function askName(title, value, action) {
+  nameAction = action;
+  showSheet(`<h2>${title}</h2><label class="ask" for="new-name">Name</label>
+    <input id="new-name" maxlength="30" autocomplete="off" value="${esc(value)}">
+    <button class="main wide" data-do="save-name">Save</button><button class="wide" data-do="close-sheet">Cancel</button>`);
+}
+function saveUnder(name, taken, action) {
+  closeSheet();
+  if (taken) ask(`Replace ${name}?`, "You already saved one with this name.", "Replace it", action); else action();
+}
+// Changes your saved workouts without touching the workout on screen.
+function changeSaved(change, message) {
+  dropUndo();
+  catchUp();
+  const before = copy({ plan: data.plan, titles: data.titles });
+  const { name, from, title } = current;
+  change();
+  if (isSaved()) data.workouts[current.date + "_" + current.day] = current;
+  save();
+  draw();
+  toast(message, () => {
+    catchUp();
+    Object.assign(data, before);
+    Object.assign(current, { name, from, title });
+    if (isSaved()) data.workouts[current.date + "_" + current.day] = current;
+    save();
+    draw();
+  });
+}
+function saveWorkoutAs() {
+  const items = asPlan(current.items);
+  const title = current.name || data.titles[current.day] || (view.live ? "" : current.title);
+  askName("Save this workout", title === "Workout" ? "" : title, (name) => {
+    const same = savedIds().find((id) => sameName(data.titles[id], name));
+    saveUnder(name, same, () => changeSaved(() => { const id = same || newSavedId();
+      data.plan[id] = items;
+      data.titles[id] = name;
+      // Nothing was planned for this day, so this is now what the workout is called.
+      if (!planFor(current.day).length) Object.assign(current, { name, from: id, title: name });
+    }, `Saved ${name}`));
+  });
+}
+function saveSplitAs() {
+  askName("Save this split", "", (name) => {
+    const at = data.splits.findIndex((x) => sameName(x.name, name));
+    saveUnder(name, at >= 0, () => changePlan(() => { data.splits.splice(at < 0 ? data.splits.length : at, 1, { name, ...copy(weekOf(data)) }); }, `Saved ${name}`));
+  });
+}
+function showSplit(n) {
+  const split = data.splits[n];
+  const unsaved = hasPlan() && !data.splits.some(isCurrentSplit);
+  showSheet(`<h2>${esc(split.name)}</h2>
+    <p>${WEEK.filter((d) => (split.plan[d] || []).length).map((d) => esc(split.titles[d] || DAY_NAMES[d])).join(", ")}</p>
+    ${isCurrentSplit(split) ? `<p class="hint">This is the split you use now.</p>` : `${unsaved ? `<p>The split you use now isn't saved. Switching replaces it.</p><button class="wide" data-do="save-split">Save the one I use now</button>` : ""}
+    <button class="main wide" data-do="use-split" data-n="${n}">Switch to this split</button>`}
+    <button class="wide danger" data-do="delete-split" data-n="${n}">Delete saved split</button>
+    <button class="wide" data-do="close-sheet">Cancel</button>`);
 }
 
 function showNote(i) {
@@ -1553,7 +1723,7 @@ function showDatePicker(moving) {
     <label class="ask" for="past-date">Date</label>
     <input type="date" id="past-date" value="${date}" max="${dateKey()}">
     ${moving ? "" : `<label class="ask" for="past-day">Which workout</label>
-    <span class="pop"><select id="past-day">${WEEK.map((d) => `<option value="${d}" ${d === dayFor(date) ? "selected" : ""}>${esc(dayLabel(d))}</option>`).join("")}</select></span>`}
+    <span class="pop"><select id="past-day">${[...WEEK, ...savedIds()].map((d) => `<option value="${d}" ${d === dayFor(date) ? "selected" : ""}>${esc(isSavedId(d) ? titleOf(d) : dayLabel(d))}</option>`).join("")}</select></span>`}
     <button class="main wide" data-do="${moving ? "move-date" : "open-new-past"}">${moving ? "Move workout" : "Continue"}</button>
     <button class="wide" data-do="close-sheet">Cancel</button>`);
 }
@@ -1924,7 +2094,14 @@ const actions = {
     const date = pickedDate();
     if (!date) return;
     closeSheet();
-    showWorkout(date, day);
+    if (isSavedId(day)) {
+      // Any free slot on that date will do, so it never lands on a workout you already did.
+      const taken = (d) => workoutsDone().some((w) => w.date === date && w.day === d);
+      const slot = [weekdayOf(date), ...WEEK].find((d) => !taken(d));
+      if (!slot) return toast("That day is full of workouts.");
+      showWorkout(date, slot);
+      Object.assign(current, { name: titleOf(day), from: day, title: titleOf(day), items: planFor(day).map((p) => newItem(p, date, slot)) });
+    } else showWorkout(date, day);
     location.hash = "#workout";
   },
   "change-date": () => showDatePicker(true),
@@ -1964,11 +2141,40 @@ const actions = {
     catchUp();
     const day = current.day;
     const before = data.plan[day];
-    data.plan[day] = current.items.map((i) => ({ name: i.name, sets: i.sets.length, lo: i.lo, hi: i.hi, rest: i.rest, ...(i.link ? { link: true } : {}) }));
+    data.plan[day] = asPlan(current.items);
     save();
     drawWorkout();
     toast(`Saved for ${data.inOrder ? "" : "every "}${dayName(day)}`, () => { if (before) data.plan[day] = before; else delete data.plan[day]; save(); draw(); });
   },
+  repeat: showRepeat,
+  "use-saved": (d) => useToday(titleOf(d.id), planFor(d.id), d.id),
+  "use-past": (d) => { const w = pastOnes[d.n]; useToday(w.title || dayName(w.day), w.items, sourceOf(w) === w.day ? null : w.from); },
+  "repeat-this": () => { const w = current; useToday(w.title || dayName(w.day), w.items, sourceOf(w) === w.day ? null : w.from); },
+  "save-workout": saveWorkoutAs,
+  "save-name": () => {
+    const name = $("#new-name").value.trim();
+    if (name) nameAction(name); else $("#new-name").focus();
+  },
+  "update-saved": () => { const id = current.from, items = asPlan(current.items); changeSaved(() => { data.plan[id] = items; }, `Updated ${titleOf(id)}`); },
+  "new-saved": () => { catchUp(); for (const x of Object.keys(data.plan)) if (isSavedId(x) && !savedIds().includes(x)) delete data.plan[x]; const id = newSavedId(); data.plan[id] = []; save(); location.hash = "#plan/" + id; },
+  "delete-saved": (d) => {
+    const name = titleOf(d.id);
+    location.hash = "#plan";
+    changePlan(() => { delete data.plan[d.id]; delete data.titles[d.id]; }, `Deleted ${name}`);
+  },
+  split: (d) => showSplit(+d.n),
+  "save-split": saveSplitAs,
+  "use-split": (d) => {
+    closeSheet();
+    const { name, ...week } = copy(data.splits[d.n]);
+    changePlan(() => {
+      for (const day of WEEK) delete data.titles[day];
+      Object.assign(data.plan, week.plan);
+      Object.assign(data.titles, week.titles);
+      data.inOrder = week.inOrder;
+    }, `Switched to ${name}`);
+  },
+  "delete-split": (d) => { closeSheet(); const { name } = data.splits[d.n]; changePlan(() => { data.splits.splice(+d.n, 1); }, `Deleted ${name}`); },
   schedule: (d) => {
     catchUp();
     data.inOrder = Boolean(d.on);
@@ -1976,7 +2182,7 @@ const actions = {
     if (view.live) { view = pickStart(); current = openWorkout(view.date, view.day); }
     draw();
   },
-  "clear-week": () => changePlan(() => { data.plan = {}; data.titles = {}; }, "Your week is empty"),
+  "clear-week": () => changePlan(() => { for (const d of WEEK) { delete data.plan[d]; delete data.titles[d]; } }, "Your week is empty"),
   "plan-add": (d) => pickFrom("Add exercises", null, (names) => changePlan(() => {
     for (const name of names) {
       const { sets, lo, hi, rest } = defaultsFor(name);

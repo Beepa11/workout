@@ -45,7 +45,7 @@ function toNumber(value, max) {
 // Everything lives in this phone's browser storage under one name.
 
 const SAVE_NAME = "workout-logger";
-const emptyData = () => ({ version: 1, workouts: {}, plan: {}, custom: [], notes: {}, steps: {}, rest: 90, lastExport: null, remindAfter: null });
+const emptyData = () => ({ version: 1, workouts: {}, plan: {}, custom: [], notes: {}, steps: {}, theme: "light", rest: 90, lastExport: null, remindAfter: null });
 let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
 let data = loadData();
 
@@ -119,6 +119,7 @@ function cleanData(raw) {
   for (const [name, step] of Object.entries(raw.steps || {})) {
     if (WEIGHT_STEPS.includes(step)) clean.steps[name.slice(0, 80)] = step;
   }
+  clean.theme = raw.theme === "dark" ? "dark" : "light";
   clean.rest = toNumber(raw.rest, 900) ?? 90;
   clean.lastExport = time(raw.lastExport);
   clean.remindAfter = time(raw.remindAfter);
@@ -743,6 +744,9 @@ function drawSettings() {
       <input type="file" id="file" hidden>
       <p class="hint">The backup lands in your Downloads folder. Copy it to Google Drive or email it to yourself, so it survives a lost phone.</p>
     </section>
+    <section class="card"><h2>Look</h2>
+      <div class="choice">${["light", "dark"].map((t) => `<button data-do="theme" data-id="${t}" aria-pressed="${data.theme === t}">${t === "light" ? "Light" : "Dark"}</button>`).join("")}</div>
+    </section>
     <section class="card"><h2>Rest time for added exercises</h2>
       <p>Each exercise has its own rest time. Change it from the ••• button on the exercise.</p>
       ${bigStepper("default-rest", clock(data.rest))}
@@ -750,7 +754,8 @@ function drawSettings() {
     <section class="card"><h2>Weekly plan</h2>
       <p>${Object.keys(data.plan).length ? "You've changed: " + WEEK.filter((d) => data.plan[d]).map((d) => DAY_NAMES[d]).join(", ") + "." : "You're using the original plan."}</p>
       ${Object.keys(data.plan).length ? `<button class="wide" data-do="reset-plan">Go back to the original plan</button>` : `<p class="hint">Change a workout, then tap "Use this every…" at the bottom of it.</p>`}
-    </section>`;
+    </section>
+    <p class="hint">Theme and font: Aseprite Default Theme by David Capello, Ilija Melentijevic and Nicolas Desilets, and Aseprite Font by David Capello. Changed for this app. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>`;
 }
 
 const bigStepper = (id, value) => `<div class="big"><button data-do="adjust" data-id="${id}" data-by="-1" aria-label="Less">−</button><b>${value}</b><button data-do="adjust" data-id="${id}" data-by="1" aria-label="More">+</button></div>`;
@@ -1052,6 +1057,7 @@ const actions = {
   },
   "reset-plan": () => ask("Go back to the original plan?", "Your workout history stays. Only the weekly plan changes.", "Use original plan", () => { data.plan = {}; save(); restart(); }),
   adjust: (d) => adjust(d.id, +d.by),
+  theme: (d) => { catchUp(); data.theme = d.id; save(); draw(); },
   metric: (d) => { metricId = d.id; draw(); },
   "open-past": (d) => { showWorkout(d.date, d.day); location.hash = "#workout"; },
   export: exportBackup,
@@ -1100,7 +1106,14 @@ function page() {
   return { name: ["history", "settings"].includes(name) ? name : "workout", exercise };
 }
 
+// Colors and pictures for light and dark are at the bottom of style.css.
+function applyTheme() {
+  document.documentElement.dataset.theme = data.theme;
+  $('meta[name="theme-color"]').content = data.theme === "dark" ? "#202125" : "#655561";
+}
+
 function draw() {
+  applyTheme();
   const { name, exercise } = page();
   document.querySelectorAll("nav a").forEach((a) => {
     if (a.hash === "#" + name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");

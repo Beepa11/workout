@@ -170,6 +170,7 @@ dialog.full { height: 100dvh; max-height: 100dvh; margin: 0 auto; border-radius:
    See CREDITS.md. Each picture pixel is shown as 2 screen pixels. */
 @font-face { font-family: Aseprite; src: url(art/aseprite-font.woff2); }
 :root {
+  color-scheme: light;
   --back: #655561; --card: #d3cbbe; --text: #000; --soft: #3f3a35; --line: #968275;
   --title: #7c909f; --title-text: #fff; --on-back: #fff; --field: #000;
   --main: #fbf236; --on-main: #000; --good: #99e550; --chart: #2c5f8a; --bad: #8f1d1d; --bar: #7c909f;
@@ -177,6 +178,7 @@ dialog.full { height: 100dvh; max-height: 100dvh; margin: 0 auto; border-radius:
   --panel: url(art/light-panel.png); --titlebar: url(art/light-title.png); --fieldart: url(art/light-field.png); --tab: url(art/light-tab.png); --tabon: url(art/light-tab-on.png);
 }
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --back: #202125; --card: #2c2c30; --text: #e4e4e4; --soft: #c0c0c0; --line: #55585f;
   --title: #41444a; --title-text: #fff; --on-back: #e4e4e4; --field: #fff; --chart: #6e9adb; --bad: #ff9a90; --bar: #333;
   --button: url(art/dark-button.png); --pressed: url(art/dark-pressed.png); --mainbtn: url(art/dark-main.png); --donebtn: url(art/dark-done.png);
@@ -256,3 +258,5 @@ dialog.full { background: none; }
 .pickhead { background: var(--card); }
 #chart text { fill: var(--soft); font-size: 20px; }
 #chart .end { fill: var(--text); font-weight: 400; }
+.hint a { color: inherit; }
+.card > h2 { margin-bottom: 10px; }

@@ -42,7 +42,7 @@ Your workouts are stored only on your phone. They are never uploaded to GitHub. 
 | File | What it does |
 |---|---|
 | `plan.js` | The original plan, kept for older backups |
-| `exercises.js` | The exercise list |
+| `exercises.js` | The exercise list: 504 common ones, then rarer ones that only show up if you use them |
 | `style.css` | Colors and sizes |
 | `pixels.js` | Keeps every pixel the same size |
 | `art/` | Buttons, windows and the font (see `CREDITS.md`) |

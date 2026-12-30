@@ -156,6 +156,8 @@ function cleanData(raw) {
   clean.custom = list(raw.custom).filter((c) => c && c.name).map((c) => ({
     name: String(c.name).slice(0, 80),
     kind: ["weight", "body", "assist", "time", "cardio"].includes(c.kind) ? c.kind : "weight",
+    ...(LIBRARY_GROUPS.includes(c.group) ? { group: c.group } : {}),
+    ...(OWN_GEAR.includes(c.gear) ? { gear: c.gear } : {}),
     ...(c.hidden ? { hidden: true } : {}), // removed from the list, but old workouts still use it
   }));
   // Notes and weight jumps are stored by exercise name.
@@ -179,13 +181,16 @@ function cleanData(raw) {
 // --------------------------------------------------------------- 3 WORKOUTS
 
 const LIBRARY_BY_NAME = new Map(LIBRARY.map((e) => [e.name, e]));
-const asExercise = (c) => ({ ...c, group: "My exercises", gear: "Added by you", each: false });
+const asExercise = (c) => ({ ...c, group: c.group || "My exercises", gear: c.gear || "Added by you", each: /\b(single|one|1)[- ](arm|leg)/i.test(c.name), mine: true });
 
 // Everything you can pick. If you added one that is also in the library, yours is the one that counts.
+// "rare" ones stay out of the list until you type their whole name.
 function allExercises() {
   const mine = data.custom.filter((c) => !c.hidden);
   const taken = new Set(mine.map((c) => c.name.toLowerCase()));
-  return [...mine.map(asExercise), ...LIBRARY.filter((e) => !taken.has(e.name.toLowerCase()) && (!RETIRED.has(e.name) || sessionsOf(e.name).length))];
+  const planned = new Set(Object.values(data.plan).flat().map((i) => i.name));
+  return [...mine.map(asExercise), ...LIBRARY.filter((e) => !taken.has(e.name.toLowerCase()))
+    .map((e) => (e.rare && (planned.has(e.name) || sessionsOf(e.name).length) ? { ...e, rare: false } : e))];
 }
 function info(name) {
   const mine = data.custom.find((c) => c.name === name);
@@ -1536,7 +1541,7 @@ const squash = (text) => text.toLowerCase().replace(/[^a-z0-9.]/g, "");
 const searchTexts = new Map();
 const wordsIn = (text) => text.toLowerCase().split(/[^a-z0-9.']+/).filter(Boolean).map(squash);
 // How common an exercise is: its place in its own group in exercises.js. Smaller groups come later.
-const LESS_COMMON = ["Neck", "Plyometrics", "Gymnastics", "Olympic and power", "Forearms and carries", "Full body and strongman", "Stretching and mobility"];
+const LESS_COMMON = ["Neck", "Forearms and carries", "Full body and power", "Stretching and mobility"];
 const placeInGroup = new Map();
 { const seen = {}; for (const e of LIBRARY) placeInGroup.set(e.name, (seen[e.group] = (seen[e.group] ?? -1) + 1) + (LESS_COMMON.includes(e.group) ? 40 : 0)); }
 function searchText(e) {
@@ -1569,14 +1574,15 @@ function showPicker(swap) {
 // Shows the exercise list. Tick as many as you like, then tap Add.
 // With oldName it is a swap: one tap picks, and similar exercises come first.
 function pickFrom(title, oldName, choose) {
-  const all = allExercises();
+  const everything = allExercises();
+  const all = everything.filter((e) => !e.rare);
   const old = oldName ? info(oldName) : null;
   const lastUsed = (name) => (sessionsOf(name).at(-1) || { date: "" }).date;
   const oldWords = old ? old.name.toLowerCase().split(/[ -]/) : [];
   picking = {
-    choose, shown: PAGE, many: !old, ticked: [], names: new Set(all.map((e) => e.name.toLowerCase())), gear: "Any equipment",
+    choose, shown: PAGE, many: !old, ticked: [], own: {}, names: new Set(everything.map((e) => e.name.toLowerCase())), gear: "Any equipment",
     group: old && all.some((e) => e.group === old.group) ? old.group : "All muscles",
-    list: all.map((e) => ({
+    list: everything.map((e) => ({
       ...e, used: lastUsed(e.name),
       ...searchText(e),
       alike: old ? e.name.toLowerCase().split(/[ -]/).filter((w) => oldWords.includes(w)).length : 0,
@@ -1585,7 +1591,7 @@ function pickFrom(title, oldName, choose) {
   // Name the common equipment. Everything rare goes under "Other".
   const count = {};
   all.forEach((e) => { count[e.gear] = (count[e.gear] || 0) + 1; });
-  picking.gears = Object.keys(count).filter((g) => count[g] >= 15).sort();
+  picking.gears = Object.keys(count).filter((g) => count[g] >= 10).sort();
   if (count["Added by you"]) picking.gears = picking.gears.filter((g) => g !== "Added by you");
   showSheet(`<div class="pickhead">
       <div class="line"><h2>${old ? "Swap " + esc(old.name) : title}</h2><button data-do="close-sheet">Cancel</button></div>
@@ -1602,7 +1608,7 @@ function pickFrom(title, oldName, choose) {
 
 // Does this exercise match one typed word? Also tries gym shorthand and drops a plural "s".
 function wordMatches(e, word) {
-  const tries = [word, SHORTHAND[word], word.length > 2 && word.endsWith("s") ? word.slice(0, -1) : null].filter(Boolean);
+  const tries = [word, SHORTHAND[word], word.length > 2 && word.endsWith("s") && !SHORTHAND[word] ? word.slice(0, -1) : null].filter(Boolean);
   return tries.some((t) => t.split(" ").every((part) => e.findAll.includes(squash(part))));
 }
 
@@ -1610,13 +1616,13 @@ function findExercises(typed) {
   const words = typed.toLowerCase().split(/[\s-]+/).filter((w) => squash(w));
   const whole = squash(words.map((w) => SHORTHAND[w] || w).join(""));
   const singular = whole.replace(/s$/, "");
-  const found = picking.list.filter((e) =>
+  const found = picking.list.filter((e) => (!e.rare || [whole, singular, squash(typed)].includes(e.find)) &&
     (picking.group === "All muscles" || e.group === picking.group) &&
     (picking.gear === "Any equipment" || e.gear === picking.gear || (picking.gear === "Other equipment" && !picking.gears.includes(e.gear))) &&
     words.every((w) => wordMatches(e, w)));
   // Best first: the exact name, then names or muscles that start with your words, then the rest of
   // the whole words, then bits inside other words ("lat" in "plate"). Ties: ones you've done, then common ones.
-  const forms = (w) => [w, w.length > 2 && w.endsWith("s") ? w.slice(0, -1) : null, ...(SHORTHAND[w] || "").split(" ")].filter(Boolean).map(squash);
+  const forms = (w) => [w, w.length > 2 && w.endsWith("s") && !SHORTHAND[w] ? w.slice(0, -1) : null, ...(SHORTHAND[w] || "").split(" ")].filter(Boolean).map(squash);
   const startsAny = (list, w) => forms(w).some((f) => list.some((x) => x.startsWith(f)));
   const isWord = (list, w) => forms(w).some((f) => list.some((x) => x === f || x === f + "s"));
   const score = (e) => {
@@ -1630,6 +1636,21 @@ function findExercises(typed) {
     b.e.used.localeCompare(a.e.used) || (words.length ? a.e.place - b.e.place : 0)).map((x) => x.e);
 }
 
+// Muscle and equipment for one you add yourself. Starts with a good guess, and you can change both.
+function ownDetails(typed) {
+  const words = ` ${typed.toLowerCase().replace(/[^a-z]+/g, " ")} `;
+  const inName = (g) => words.includes(` ${g.toLowerCase().replace("-", " ")} `) || Object.keys(SHORTHAND).some((k) => SHORTHAND[k] === g.toLowerCase() && words.includes(` ${k} `));
+  return {
+    group: picking.own.group ?? (LIBRARY_GROUPS.includes(picking.group) ? picking.group : ""),
+    gear: picking.own.gear ?? ([...OWN_GEAR].sort((a, b) => b.length - a.length).find(inName) || (OWN_GEAR.includes(picking.gear) ? picking.gear : "")),
+  };
+}
+function ownSelects(typed) {
+  const own = ownDetails(typed);
+  return `<span class="pop"><select id="own-group" aria-label="Muscle for your exercise">${optionsHtml(["No muscle", ...LIBRARY_GROUPS], own.group)}</select></span>
+      <span class="pop"><select id="own-gear" aria-label="Equipment for your exercise">${optionsHtml(["Other gear", ...OWN_GEAR], own.gear)}</select></span>`;
+}
+
 function drawResults() {
   const typed = $("#search").value.trim();
   const found = findExercises(typed);
@@ -1637,7 +1658,7 @@ function drawResults() {
   const filtered = picking.group !== "All muscles" || picking.gear !== "Any equipment";
   const row = (e) => {
     const on = picking.ticked.includes(e.name);
-    return `<button data-do="pick" data-name="${esc(e.name)}" ${picking.many ? `role="checkbox" aria-checked="${on}"` : ""}><b>${esc(e.name)}</b><small>${e.gear} · ${e.group}</small></button>`;
+    return `<button data-do="pick" data-name="${esc(e.name)}" ${picking.many ? `role="checkbox" aria-checked="${on}"` : ""}><b>${esc(e.name)}</b><small>${e.mine && e.gear !== "Added by you" ? "Yours · " : ""}${e.gear} · ${e.group}</small></button>`;
   };
   // Before you type anything, the ones you did lately come first.
   const recent = typed || !picking.many ? [] : found.filter((e) => e.used).sort((a, b) => b.used.localeCompare(a.used)).slice(0, 8);
@@ -1648,6 +1669,7 @@ function drawResults() {
     (!found.length ? `<p class="hint">Nothing matches.</p>` : "") +
     (filtered && (typed || !found.length) ? `<button class="more" data-do="all-results">Clear filters</button>` : "") +
     (typed && !exact ? `<div class="own"><p>Not in the list? Add "${esc(typed)}" as your own:</p>
+      ${ownSelects(typed)}
       <button data-do="own" data-kind="weight">Weight and reps</button><button data-do="own" data-kind="body">Bodyweight</button>
       <button data-do="own" data-kind="time">Seconds</button><button data-do="own" data-kind="cardio">Minutes</button></div>` : "");
 }
@@ -1762,7 +1784,9 @@ const actions = {
   own: (d) => {
     const name = $("#search").value.trim().slice(0, 80);
     catchUp();
-    data.custom = [...data.custom.filter((c) => c.name !== name), { name, kind: d.kind }];
+    const { group, gear } = ownDetails(name);
+    data.custom = [...data.custom.filter((c) => c.name !== name), { name, kind: d.kind, ...(group ? { group } : {}), ...(gear ? { gear } : {}) }];
+    searchTexts.delete(name);
     save();
     closeSheet();
     picking.choose(picking.many ? [...picking.ticked, name] : [name]);
@@ -1770,7 +1794,7 @@ const actions = {
   "hide-own": (d) => {
     const hide = (hidden) => {
       catchUp();
-      data.custom = data.custom.map((c) => (c.name === d.name ? { name: c.name, kind: c.kind, ...(hidden ? { hidden } : {}) } : c));
+      data.custom = data.custom.map((c) => (c.name === d.name ? { ...c, hidden } : c));
       save();
       draw();
     };
@@ -1884,6 +1908,8 @@ document.addEventListener("change", (event) => {
     const from = event.target.value, to = event.target.dataset.day;
     changePlan(() => { data.plan[to] = copy(data.plan[from]); if (data.titles[from]) data.titles[to] = data.titles[from]; }, `Copied ${titleOf(from)}`);
   }
+  if (event.target.id === "own-group") picking.own.group = LIBRARY_GROUPS.includes(event.target.value) ? event.target.value : "";
+  if (event.target.id === "own-gear") picking.own.gear = OWN_GEAR.includes(event.target.value) ? event.target.value : "";
   if (event.target.id === "gear") { picking.gear = event.target.value; picking.shown = PAGE; drawResults(); }
   if (event.target.id === "file" && event.target.files[0]) { importBackup(event.target.files[0]); event.target.value = ""; }
 });

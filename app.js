@@ -52,7 +52,7 @@ const THEMES = {
   dark: { name: "Dark", bar: "#202125" },
 };
 
-const emptyData = () => ({ version: 2, workouts: {}, plan: {}, titles: {}, inOrder: false, custom: [], notes: {}, steps: {}, theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
+const emptyData = () => ({ version: 2, workouts: {}, plan: {}, titles: {}, inOrder: false, custom: [], notes: {}, steps: {}, bars: {}, theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
 let sessionIndex = null; // see sessionsOf
 let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
 let data = loadData();
@@ -144,6 +144,9 @@ function cleanData(raw) {
   // Notes and weight jumps are stored by exercise name.
   for (const [name, note] of Object.entries(raw.notes || {})) {
     if (typeof note === "string" && note.trim()) clean.notes[name.slice(0, 80)] = note.slice(0, 500);
+  }
+  for (const [name, bar] of Object.entries(raw.bars || {})) {
+    if (toNumber(bar, 300) !== null) clean.bars[name.slice(0, 80)] = toNumber(bar, 300);
   }
   for (const [name, step] of Object.entries(raw.steps || {})) {
     if (WEIGHT_STEPS.includes(step)) clean.steps[name.slice(0, 80)] = step;
@@ -341,14 +344,21 @@ function bestsIn(item) {
   return item.sets.filter((set, s) => set.done && isBest(e, set, setsBefore(item, s)));
 }
 
-// Which plates go on each side of a 45 lb bar. Empty when it isn't a plain barbell lift.
+const PLATE_GEAR = ["Barbell", "EZ bar", "Trap bar", "Safety bar", "Football bar", "Cambered bar", "Axle bar", "Log", "Smith machine", "Dumbbell"];
+const takesPlates = (e) => PLATE_GEAR.includes(e.gear) && !isSimple(e) && !/landmine|t-bar|meadows/i.test(e.name);
+// What the bar or dumbbell handle weighs. A normal barbell is 45 lb. Other bars vary
+// too much to guess, so nothing shows until you fill it in from the ••• menu.
+const barOf = (e) => data.bars[e.name] ?? (e.gear === "Barbell" ? 45 : null);
+// Which plates go on each side. Empty when they can't add up to that weight.
 function platesText(e, w) {
-  if (e.gear !== "Barbell" || /landmine|t-bar|meadows/i.test(e.name) || !w || w < 45) return "";
-  if (w === 45) return "Just a 45 lb bar";
-  let left = (w - 45) / 2;
+  const bar = takesPlates(e) ? barOf(e) : null;
+  if (bar === null || !w || w < bar) return "";
+  const what = bar ? `${bar} lb ${e.gear === "Dumbbell" ? "handle" : "bar"}` : "";
+  if (w === bar) return `Just the ${what}`;
+  let left = (w - bar) / 2;
   const plates = [];
   for (const plate of [45, 35, 25, 10, 5, 2.5, 1.25]) while (left >= plate) { plates.push(plate); left -= plate; }
-  return left ? "" : `45 lb bar, ${plates.join(" + ")} each side`;
+  return left ? "" : `${what}${what && ", "}${plates.join(" + ")} each side`;
 }
 
 const repWord = (e) => ({ time: "sec", cardio: "min" })[e.kind] || "reps";
@@ -633,7 +643,7 @@ function setHtml(i, s, e, last, best) {
       <input id="${field}${i}-${s}" data-f="${field}" ${at} inputmode="${mode}" autocomplete="off" placeholder="–" value="${value ?? ""}">
       <button data-do="step" data-f="${field}" data-by="1" ${at} aria-label="More ${name}">+</button>
     </div>`;
-  const weightName = { assist: "lb of help", body: "lb added", time: "lb added" }[e.kind] || "lb";
+  const weightName = { assist: "lb of help", body: "lb added", time: "lb added" }[e.kind] || (e.gear === "Dumbbell" ? "lb each" : "lb");
 
   return `<div class="set open ${set.done ? "done" : ""}">
     <button class="openhead" data-do="close" ${at}><b>${label}</b><span>${lastText}</span></button>
@@ -641,7 +651,7 @@ function setHtml(i, s, e, last, best) {
       ${isSimple(e) ? "" : stepper("w", weightName, set.w, "decimal")}
       ${stepper("r", { time: "seconds", cardio: "minutes" }[e.kind] || "reps", set.r, "numeric")}
     </div>
-    ${e.gear === "Barbell" && !isSimple(e) ? `<p class="plates">${platesText(e, set.w)}</p>` : ""}
+    ${takesPlates(e) && barOf(e) !== null ? `<p class="plates">${platesText(e, set.w)}</p>` : ""}
     <div class="finish">
       ${isSimple(e) ? "" : `<div class="rir" role="group" aria-label="Reps left in the tank"><span>${e.kind === "time" ? "Effort left (0 = none)" : "Reps left in the tank"}</span>
         ${[0, 1, 2, 3].map((n) => `<button data-do="rir" data-n="${n}" ${at} aria-pressed="${set.rir === n}">${n === 3 ? "3+" : n}</button>`).join("")}</div>`}
@@ -695,7 +705,7 @@ function stepNumber(button) {
   const now = current.items[i].sets[s][f];
   const step = f === "w" ? stepOf(e.name) : e.kind === "time" || e.kind === "cardio" ? 5 : 1;
   // An empty barbell weighs 45, so start there.
-  const next = f === "w" && now === null && by > 0 && e.gear === "Barbell" ? 45 : (now ?? 0) + step * by;
+  const next = f === "w" && now === null && by > 0 && e.gear === "Barbell" ? barOf(e) || 45 : (now ?? 0) + step * by;
   document.activeElement.blur();
   changeNumber(+i, +s, f, toNumber(next, f === "w" ? 2000 : 999));
 }
@@ -1195,7 +1205,8 @@ function ask(title, text, yes, action) {
 
 function showMenu(i) {
   const item = current.items[i];
-  const unit = repWord(info(item.name));
+  const e = info(item.name);
+  const unit = repWord(e);
   showSheet(`<h2>${esc(item.name)}</h2>
     <div class="row"><button data-do="swap" data-i="${i}">Swap exercise</button><a class="button" href="#history/${encodeURIComponent(item.name)}">See history</a></div>
     <div class="row"><button data-do="move" data-i="${i}" data-by="-1" ${i === 0 ? "disabled" : ""}>Move up</button>
@@ -1205,6 +1216,8 @@ function showMenu(i) {
     <div class="line"><span>Rest</span>${bigStepper("rest-" + i, clock(item.rest))}</div>
     ${isSimple(info(item.name)) ? "" : `<p class="ask">Weight jump, in pounds</p>
     <div class="choice">${WEIGHT_STEPS.map((n) => `<button data-do="weight-step" data-i="${i}" data-n="${n}" aria-pressed="${stepOf(item.name) === n}">${n}</button>`).join("")}</div>`}
+    ${takesPlates(e) ? `<div class="line barline"><label for="bar">${e.gear === "Dumbbell" ? "Handle weight" : "Bar weight"}</label><input id="bar" data-i="${i}" inputmode="decimal" autocomplete="off" placeholder="–" value="${barOf(e) ?? ""}"></div>
+    ${e.gear === "Dumbbell" ? `<p class="hint">Only for dumbbells you load with plates.</p>` : ""}` : ""}
     <button class="wide" data-do="note" data-i="${i}">${data.notes[item.name] ? "Edit note" : "Add note"}</button>
     <button class="wide danger" data-do="remove" data-i="${i}">Remove exercise</button>
     <button class="main wide" data-do="close-sheet">Close</button>`);
@@ -1619,6 +1632,14 @@ document.addEventListener("input", (event) => {
     if (box.value.trim()) data.titles[box.dataset.day] = box.value.trim(); else delete data.titles[box.dataset.day];
     save();
   }
+  if (box.id === "bar") {
+    catchUp();
+    const { name } = current.items[box.dataset.i];
+    const weight = toNumber(box.value, 300);
+    if (weight === null) delete data.bars[name]; else data.bars[name] = weight;
+    save();
+    redrawCard(+box.dataset.i);
+  }
   if (box.id === "note") {
     catchUp();
     if (box.value.trim()) data.notes[box.dataset.name] = box.value; else delete data.notes[box.dataset.name];
@@ -1637,7 +1658,7 @@ document.addEventListener("change", (event) => {
   if (event.target.id === "file" && event.target.files[0]) { importBackup(event.target.files[0]); event.target.value = ""; }
 });
 // Tapping a number selects it, so typing replaces it.
-document.addEventListener("focusin", (event) => { if (event.target.dataset && event.target.dataset.f && event.target.tagName === "INPUT") event.target.select(); });
+document.addEventListener("focusin", (event) => { if (event.target.tagName === "INPUT" && (event.target.dataset.f || event.target.id === "bar")) event.target.select(); });
 
 function page() {
   const [name, ...rest] = location.hash.slice(1).split("/");

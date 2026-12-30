@@ -227,6 +227,8 @@ dialog.full[open]:has(.pickhead) { display: grid; grid-template-rows: auto 1fr a
 .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
 .line { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .line .big { margin: 0; }
+.barline { margin: 4px 0; }
+.barline input { width: 46px; text-align: center; }
 .big { display: flex; align-items: center; }
 .big button { width: 26px; }
 .big b { width: 34px; text-align: center; }

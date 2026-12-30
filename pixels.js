@@ -28,7 +28,7 @@ function snapText() {
   snapWaiting = true;
   requestAnimationFrame(() => {
     snapWaiting = false;
-    const boxes = [...document.querySelectorAll("button, .button, nav a, .stepper label, .big b, .stepper input, .month h2, .grid7 small, .grid7 span, .plates")].filter((el) => el.offsetParent);
+    const boxes = [...document.querySelectorAll("button, .button, nav a, .stepper label, .big b, .stepper input, .barline input, .month h2, .grid7 small, .grid7 span, .plates")].filter((el) => el.offsetParent);
     boxes.forEach((el) => { el.style.textIndent = ""; });
     ruler.font = "10px Aseprite";
     const off = boxes.map((el) => {

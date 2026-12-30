@@ -3,13 +3,15 @@
 
 @font-face { font-family: Aseprite; src: url(art/aseprite-font.woff2); }
 
-/* Colors and pictures. Light first, then dark. */
+/* Colors and pictures. Light first, then dark. Every color here and in art/
+   comes from Aseprite's own light and dark themes. Keep to those, so nothing clashes. */
 :root {
   color-scheme: light;
   --back: #655561; --on-back: #ffffff;
-  --card: #d3cbbe; --text: #000000; --soft: #4a433d; --line: #968275;
-  --title-text: #ffffff; --field: #000000; --bar: #7c909f; --drain: #2c5f8a;
-  --good: #99e550; --chart: #2c5f8a; --bad: #8f1d1d;
+  --card: #d3cbbe; --text: #000000; --soft: #404040; --line: #968275;
+  --title-text: #ffffff; --field: #000000; --bar: #7c909f; --drain: #536069;
+  --good: #ffebb6; --chart: #536069; --bad: #5c0421;
+  --toast: #faf0e6; --toast-text: #000000;
   --button: url(art/light-button.png); --pressed: url(art/light-pressed.png);
   --main: url(art/light-main.png); --done: url(art/light-done.png);
   --panel: url(art/light-panel.png); --title: url(art/light-title.png); --box: url(art/light-field.png);
@@ -17,9 +19,10 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --back: #202125; --on-back: #e4e4e4;
-  --card: #2c2c30; --text: #e4e4e4; --soft: #c0c0c0; --line: #55585f;
-  --field: #ffffff; --bar: #333333; --chart: #6e9adb; --bad: #ff9a90;
+  --back: #202125; --on-back: #d7dbdf;
+  --card: #2c2c30; --text: #d7dbdf; --soft: #c0c0c0; --line: #575b61;
+  --field: #ffffff; --bar: #333333; --chart: #6e9adb; --bad: #ffc8c8;
+  --good: #e1b85f; --drain: #52636a; --toast: #575b61; --toast-text: #ffffff;
   --button: url(art/dark-button.png); --pressed: url(art/dark-pressed.png);
   --main: url(art/dark-main.png); --done: url(art/dark-done.png);
   --panel: url(art/dark-panel.png); --title: url(art/dark-title.png); --box: url(art/dark-field.png);
@@ -50,7 +53,7 @@ button, .button {
 }
 button:active, .button:active, [aria-pressed="true"] { border-image-source: var(--pressed); color: #ffffff; }
 .main, .donebtn { border-image-source: var(--main); color: #000000; }
-.done .check, .done .donebtn { border-image-source: var(--done); color: #000000; }
+.done .check, .done .donebtn { border-image-source: var(--done); color: #ffffff; }
 button:disabled { color: var(--line); }
 .danger { color: var(--bad); }
 .wide { width: 100%; margin-top: 4px; }
@@ -119,7 +122,7 @@ textarea { padding: 2px; resize: none; }
 .setcount button:nth-child(1):nth-last-child(3) { width: 58px; }
 .setcount button:nth-child(2):nth-last-child(2), .setcount button:nth-child(3) { width: 51px; }
 .tip { display: flex; align-items: center; justify-content: space-between; gap: 3px; padding: 2px; margin-bottom: 3px; }
-.tip button { flex: none; border-image-source: var(--done); color: #000000; }
+.tip button { flex: none; border-image-source: var(--main); color: #000000; }
 .mynote { width: 100%; justify-content: start; padding: 2px; margin-bottom: 3px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
 .row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; }
 .empty { padding: 20px 8px; color: var(--on-back); }
@@ -135,7 +138,7 @@ nav a {
 nav a[aria-current] { color: #ffffff; border-width: 4px 5px 1px 4px; border-image: var(--tab-on) 4 5 1 4 fill stretch; }
 #toast {
   position: absolute; bottom: 100%; left: 4px; right: 4px; margin-bottom: 3px; min-height: 30px; padding: 2px 3px 2px 5px;
-  display: flex; align-items: center; justify-content: space-between; gap: 4px; background: #ffff7d; color: #000000; border: 1px solid #000000;
+  display: flex; align-items: center; justify-content: space-between; gap: 4px; background: var(--toast); color: var(--toast-text); border: 1px solid #000000;
 }
 #timer { position: relative; display: flex; align-items: center; min-height: 34px; padding: 0 2px 0 3px; color: #ffffff; border-style: solid; border-width: 3px; border-image: var(--title) 3 fill stretch; }
 #timer > * { position: relative; }
@@ -161,7 +164,7 @@ nav a[aria-current] { color: #ffffff; border-width: 4px 5px 1px 4px; border-imag
 .week + .card .hint { color: var(--soft); }
 .list h3 { margin: 3px 1px 0; font: inherit; color: var(--soft); }
 .list > [aria-checked="true"] { border-image-source: var(--done); padding: 1px 2px 0; }
-.list > [aria-checked="true"] small { color: #000000; }
+.list > [aria-checked="true"], .list > [aria-checked="true"] small { color: #ffffff; }
 .list b, .list small, .list > button > span { display: block; }
 .list small { color: var(--soft); }
 .back { display: inline-flex; align-items: center; min-height: 24px; color: var(--on-back); text-decoration: none; }

@@ -1,7 +1,7 @@
 # Workout Logger
 
 A workout tracker that lives on your phone. No account, no server, works offline.
-Your workouts are stored only on your phone. They are never uploaded to GitHub.
+Your workouts are stored only on your phone. They are never uploaded to GitHub. The app also keeps a safety copy each day for a week (Settings > Go back to an earlier copy). Those copies are on the phone too, so still export a backup now and then.
 
 ## Put it online (about 10 minutes, on your computer)
 

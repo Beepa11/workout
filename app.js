@@ -136,7 +136,7 @@ function cleanData(raw) {
       date: w.date,
       day: w.day,
       updated: time(w.updated) ?? 0,
-      title: title(w.title) || (old && old.titles[w.day]) || "",
+      title: (title(w.title) === "Rest day" ? "Workout" : title(w.title)) || (old && old.titles[w.day]) || "",
       items: list(w.items).filter((i) => i && i.name).map((i) => ({
         ...cleanItem(i),
         bumped: Boolean(i.bumped),
@@ -197,14 +197,18 @@ function info(name) {
   return mine ? asExercise(mine) : LIBRARY_BY_NAME.get(name) || { name, group: "Other", gear: "", kind: "weight", each: false };
 }
 // Stretches only count seconds or reps. No weight, no reps left, no "time to go up".
-const isStretch = (e) => e.group === "Stretching and mobility";
+const isStretch = (e) => e.group === "Stretching and mobility" && e.kind !== "weight";
+// Jumps are about height and clean landings, never about going close to failure.
+const isJump = (e) => e.kind === "body" && /\b(jumps?|jumping lunge|hop|bound|bounding|pogo|clapping|explosive|plyometric)\b/i.test(e.name);
+const isOlympic = (e) => e.group === "Full body and power" && e.gear === "Barbell" && /clean|snatch|jerk|high pull/i.test(e.name);
 const isSimple = (e) => e.kind === "cardio" || isStretch(e);
 
 // Your split: a list of exercises and a name for each day of the week. Starts empty.
 const planFor = (day) => data.plan[day] || [];
 // "Monday: Push", or just "Monday" for a day without a name.
 const dayLabel = (day) => dayName(day) + (data.titles[day] ? ": " + data.titles[day] : planFor(day).length ? "" : ": Rest day");
-const titleOf = (day) => data.titles[day] || (planFor(day).length ? "Workout" : "Rest day");
+// A day with nothing planned is a rest day, until you do something on it.
+const titleOf = (day, items = planFor(day)) => data.titles[day] || (items.length ? "Workout" : hasPlan() ? "Rest day" : "");
 const plannedDays = () => WEEK.filter((day) => planFor(day).length);
 const hasPlan = () => plannedDays().length > 0;
 
@@ -212,14 +216,15 @@ const hasPlan = () => plannedDays().length > 0;
 // In order: Day 1, Day 2, Day 3 and so on, whatever day you train. Skipping a day skips nothing.
 function dayName(day) {
   if (!data.inOrder) return DAY_NAMES[day];
-  const n = plannedDays().indexOf(day);
-  return n < 0 ? "Unused day" : "Day " + (n + 1);
+  const n = (hasPlan() ? plannedDays() : WEEK).indexOf(day);
+  return n < 0 ? "Empty day" : "Day " + (n + 1);
 }
 
 // Which workout belongs to this date?
 function dayFor(date) {
   const days = plannedDays();
-  if (!data.inOrder || !days.length) return weekdayOf(date);
+  if (!data.inOrder) return weekdayOf(date);
+  if (!days.length) return WEEK[0];
   const last = workoutsDone().filter((w) => w.date < date).pop();
   if (!last) return days[0];
   return days.find((d) => WEEK.indexOf(d) > WEEK.indexOf(last.day)) || days[0];
@@ -269,7 +274,7 @@ function saveWorkout() {
   dropUndo();
   catchUp();
   current.updated = Date.now();
-  if (view.live) current.title = titleOf(current.day);
+  if (view.live) current.title = titleOf(current.day, current.items);
   data.workouts[current.date + "_" + current.day] = current;
   if (save() && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
@@ -313,19 +318,19 @@ function newItem(p, date, day) {
 }
 
 function defaultsFor(name) {
-  const { kind, group } = info(name);
+  const { kind } = info(name);
   if (kind === "cardio") return { name, sets: 1, lo: 20, hi: 20, rest: data.rest };
-  if (group === "Stretching and mobility") return { name, sets: 2, lo: kind === "time" ? 30 : 10, hi: kind === "time" ? 30 : 10, rest: 0 };
+  if (isStretch(info(name))) return { name, sets: 2, lo: kind === "time" ? 30 : 10, hi: kind === "time" ? 30 : 10, rest: 0 };
   if (kind === "time") return { name, sets: 3, lo: 30, hi: 45, rest: data.rest };
-  if (group === "Olympic and power") return { name, sets: 4, lo: 3, hi: 5, rest: data.rest };
-  if (group === "Plyometrics") return { name, sets: 3, lo: 5, hi: 8, rest: data.rest };
+  // Few reps for jumps and Olympic lifts, so every one stays sharp (nasm.org box jumps, NSCA weightlifting position statement).
+  if (isJump(info(name)) || isOlympic(info(name))) return { name, sets: 3, lo: 3, hi: 5, rest: data.rest };
   return { name, sets: 3, lo: 8, hi: 12, rest: data.rest };
 }
 
 // The "add weight" rule: every set reached the top reps with 1 or more left.
 // Returns "up", "ask" (reps left were not filled in) or null.
 function progress(item) {
-  if (isSimple(info(item.name)) || !item.sets.length) return null;
+  if (isSimple(info(item.name)) || isJump(info(item.name)) || !item.sets.length) return null;
   if (!item.sets.every((s) => s.done && s.r !== null && s.r >= item.hi)) return null;
   if (info(item.name).kind === "time") return "up"; // you can't have reps left on a hold
   if (item.sets.some((s) => s.rir === 0)) return null;
@@ -362,7 +367,7 @@ function harderText(name, when, sets = []) {
   if (/^band-assisted/i.test(name)) return "Switch to a lighter band.";
   if (e.gear === "Band") return "Use a stronger band.";
   if (e.kind === "body") return "Add a little weight, or pick a harder version.";
-  if (e.kind === "time") return `Add weight or hold longer ${when}.`;
+  if (e.kind === "time") return isLoaded(e) ? `Add weight or go longer ${when}.` : `Go a little longer ${when}.`;
   const weight = Math.min(...sets.map((s) => s.w || Infinity));
   return `Add ${stepOf(name)} lb ${when}${stepOf(name) > weight * 0.1 ? ", or do more reps first if that's too big a jump" : ""}.`;
 }
@@ -476,9 +481,54 @@ function startRest(seconds, set) {
   if (seconds > 0) setTimer({ end: Date.now() + seconds * 1000, total: seconds, rang: false, set });
 }
 
+// HOLD TIMER: for planks, carries and stretches. Gives you 5 seconds to get in place, then counts
+// up and buzzes when you reach the seconds on that set. Stop saves the time.
+const GET_READY = 5;
+const holdIs = (i, s) => Boolean(timer && timer.hold && timer.name === current.items[i].name && timer.s === s && timer.date === current.date && timer.day === current.day);
+const holdTime = () => Math.floor((Date.now() - timer.from) / 1000);
+function startHold(i, s) {
+  const item = current.items[i];
+  readySound();
+  setTimer({ hold: true, from: Date.now() + GET_READY * 1000, goal: item.sets[s].r || item.lo, name: item.name, s, date: current.date, day: current.day });
+  redrawCard(i);
+}
+// Puts the time in the set. For one side at a time, you still tap Done after the other side.
+function stopHold() {
+  const { name, s, date, day } = timer;
+  const time = Math.min(999, holdTime());
+  if (current.date !== date || current.day !== day) showWorkout(date, day);
+  const i = current.items.findIndex((item) => item.name === name && item.sets[s]);
+  setTimer(null);
+  if (page().name !== "workout") location.hash = "#workout";
+  if (i < 0) return drawWorkout();
+  const set = current.items[i].sets[s];
+  if (time > 0) set.r = time;
+  if (time > 0 && !set.done && !info(name).each) return toggleDone(i, s);
+  if (time > 0) saveWorkout();
+  drawWorkout();
+  if (time > 0 && !set.done) toast("Time saved. Tap Done after the other side.");
+}
+function drawHold(box) {
+  const time = holdTime();
+  if (time > 999) { setTimer(null); return; } // forgotten
+  const mode = time < 0 ? "ready" : "hold";
+  const buzz = (pattern) => { if (document.visibilityState !== "visible") return; if (navigator.vibrate) navigator.vibrate(pattern); beep(); };
+  if (mode === "hold" && !timer.began) { timer.began = true; if (time < 2) buzz(150); }
+  if (time >= timer.goal && !timer.rang) { timer.rang = true; if (time < timer.goal + 2) buzz([400, 150, 700]); }
+  if (box.hidden || box.dataset.mode !== mode) {
+    box.hidden = false;
+    box.dataset.mode = mode;
+    box.innerHTML = `<div class="drain"></div><div class="time"><small></small><b></b></div><button data-do="hold-stop">${mode === "ready" ? "Cancel" : "Stop"}</button>`;
+  }
+  box.querySelector("small").textContent = mode === "ready" ? "Get ready" : time < timer.goal ? "Hold" : "Goal reached";
+  box.querySelector("b").textContent = mode === "ready" ? -time : clock(time);
+  box.querySelector(".drain").style.width = Math.round(Math.min(1, Math.max(0, time) / timer.goal) * box.clientWidth) + "px";
+}
+
 function drawTimer() {
   const box = $("#timer");
   if (!timer) { box.hidden = true; return; }
+  if (timer.hold) return drawHold(box);
   const left = Math.ceil((timer.end - Date.now()) / 1000);
   if (left <= -20) { setTimer(null); return; } // clear the "rest over" message
 
@@ -556,9 +606,9 @@ function drawWorkout() {
   $("#screen").innerHTML = `
     ${isPast
       ? `<a class="back" href="#workout" data-do="today">‹ Today</a>`
-      : `<div class="days">${days}</div>`}
+      : data.inOrder && !hasPlan() ? "" : `<div class="days">${days}</div>`}
     <header class="top">
-      <div><h1>${isPast ? niceDate(current.date) : dayName(current.day)}</h1><p>${esc(isPast ? current.title || dayName(current.day) : titleOf(current.day))}</p></div>
+      <div><h1>${isPast ? niceDate(current.date) : dayName(current.day)}</h1><p>${esc(isPast ? current.title || dayName(current.day) : titleOf(current.day, current.items))}</p></div>
       ${sets.length ? `<p class="count">${done}/${sets.length} sets</p>` : ""}
       ${isPast || hasPlan() || isSaved() ? `<button class="icon" data-do="day-menu" aria-label="Options for this workout">•••</button>` : ""}
     </header>
@@ -634,7 +684,7 @@ function cardHtml(i) {
   if (now === "up") tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "next time", item.sets)}</p></div>`;
   else if (now === "ask") tip = `<div class="tip"><p>You hit the top reps on every set. Fill in reps left to see if it's time to go up.</p></div>`;
   else if (last && !item.bumped && !weightChanged(item, last) && !item.sets.some((s) => s.done) && last.items.every((x) => progress(x) === "up")) {
-    const canApply = (e.kind === "weight" || e.kind === "assist") && last.sets.some((s) => s.w !== null);
+    const canApply = !HARDER_TIPS[item.name] && (e.kind === "weight" || e.kind === "assist") && last.sets.some((s) => s.w !== null);
     tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "today", last.sets)}</p>
       ${canApply ? `<button data-do="bump" data-i="${i}">${e.kind === "assist" ? "−" : "+"}${stepOf(item.name)} lb</button>` : ""}</div>`;
   }
@@ -672,7 +722,7 @@ function setHtml(i, s, e, last, best) {
 
   if (openSet(item, i) !== s) {
     return `<div class="set ${set.done ? "done" : ""}">
-      <button class="summary" data-do="open" ${at} aria-label="Edit ${label}">
+      <button class="summary" data-do="open" ${at}>
         <span class="n">${label}</span>
         <span><b data-sum="${s}">${setText(e, set)}${set.done ? leftText(set) : ""}</b>
         <small data-note="${s}">${setNote(e, set, before, best)}</small></span>
@@ -697,7 +747,8 @@ function setHtml(i, s, e, last, best) {
     </div>
     ${takesPlates(e) && barOf(e) !== null ? `<p class="plates">${platesText(e, set.w)}</p>` : ""}
     <div class="finish">
-      ${isSimple(e) || e.kind === "time" ? "" : `<div class="rir" role="group" aria-label="Reps left in the tank"><span>Reps left in the tank</span>
+      ${e.kind === "time" && isNow() ? `<button class="holdbtn" data-do="${holdIs(i, s) ? "hold-stop" : "hold"}" ${at}>${holdIs(i, s) ? "Stop timer" : "Start timer"}</button>` : ""}
+      ${isSimple(e) || isJump(e) || e.kind === "time" ? "" : `<div class="rir" role="group" aria-label="Reps left in the tank"><span>Reps left in the tank</span>
         ${[0, 1, 2, 3].map((n) => `<button data-do="rir" data-n="${n}" ${at} aria-pressed="${set.rir === n}">${n === 3 ? "3+" : n}</button>`).join("")}</div>`}
       <button class="donebtn" data-do="done" ${at} role="checkbox" aria-checked="${set.done}"><i>${set.done ? "✓" : ""}</i>Done</button>
     </div>
@@ -749,17 +800,24 @@ function stepNumber(button) {
   const now = current.items[i].sets[s][f];
   const step = f === "w" ? stepOf(e.name) : e.kind === "time" || e.kind === "cardio" ? 5 : 1;
   // An empty barbell weighs 45, so start there.
-  const next = f === "w" && now === null && by > 0 && e.gear === "Barbell" ? barOf(e) || 45 : (now ?? 0) + step * by;
+  const next = f === "w" && now === null && by > 0 && e.gear === "Barbell" && takesPlates(e) ? barOf(e) || 45 : (now ?? 0) + step * by;
   document.activeElement.blur();
   changeNumber(+i, +s, f, toNumber(next, f === "w" ? 2000 : 999));
 }
+
+// Is this workout happening now, not an old one?
+const isNow = () => current.date === dateKey() || current.date === lateNightDate();
 
 function toggleDone(i, s) {
   const item = current.items[i];
   const timerId = item.name + "-" + s; // by name, so it still matches if you reorder exercises
   const set = item.sets[s];
   // No rest timer when you are only fixing an old workout.
-  const live = current.date === dateKey() || current.date === lateNightDate();
+  const live = isNow();
+  if (timer && timer.hold && live) {
+    if (holdIs(i, s) && !set.done && !info(item.name).each && holdTime() > 0) set.r = Math.min(999, holdTime()); // tapped Done instead of Stop
+    setTimer(null);
+  }
   set.done = !set.done;
   delete view.open[i];
   // Finished this exercise? Move on to the next one that isn't.
@@ -1259,7 +1317,7 @@ function drawPlan(day) {
       <header class="top"><h1>My split</h1></header>
       <p class="hint">Tap a day to fill it. Drag to move it.</p>
       <div class="list week" data-sort="week">${WEEK.map((d) => `<div class="sort" data-id="${d}"><a href="#plan/${d}"><b>${planFor(d).length || !data.inOrder ? esc(dayLabel(d)) : dayName(d)}</b>
-        <small>${planFor(d).length ? plural(planFor(d).length, "exercise") : "Empty"}</small></a>${GRIP}</div>`).join("")}</div>
+        <small>${planFor(d).length ? plural(planFor(d).length, "exercise") : "Nothing yet"}</small></a>${GRIP}</div>`).join("")}</div>
       <section class="card"><h2>Schedule</h2>
         <div class="choice">${[[false, "Fixed days"], [true, "In order"]].map(([on, label]) => `<button data-do="schedule" data-on="${on ? 1 : ""}" aria-pressed="${data.inOrder === on}">${label}</button>`).join("")}</div>
         <p class="hint">${data.inOrder ? "The app opens the next workout in line, whatever day it is. Miss a day and nothing is skipped." : "Each workout stays on its weekday, even if you miss one."}</p>
@@ -1272,7 +1330,7 @@ function drawPlan(day) {
   $("#screen").innerHTML = `<a class="back" href="#plan">‹ My split</a>
     <header class="top"><h1>${dayName(day)}</h1></header>
     <section class="card"><label for="day-title">Name of this day</label>
-      <input id="day-title" data-day="${day}" maxlength="30" autocomplete="off" placeholder="${titleOf(day) === "Rest day" ? "Rest day" : "Workout"}" value="${esc(data.titles[day] || "")}">
+      <input id="day-title" data-day="${day}" maxlength="30" autocomplete="off" placeholder="${list.length ? "Workout" : "Rest day"}" value="${esc(data.titles[day] || "")}">
     </section>
     <div class="list" data-sort="${day}">${list.map((p, i) => `<div class="sort" data-id="${i}"><button data-do="plan-item" data-day="${day}" data-i="${i}"><b>${esc(p.name)}</b>
       <small>${groupOf(list, i).length > 1 ? "Superset · " : ""}${planLine(p)} · rest ${clock(p.rest)}</small></button>${GRIP}</div>`).join("")}</div>
@@ -1548,11 +1606,12 @@ function searchText(e) {
   if (!searchTexts.has(e.name)) {
     const words = wordsIn(e.name);
     const single = e.name.replace(/^(One|1)-arm| 1-arm/, "$& single-arm");
+    const also = ALSO[e.name] || "";
     searchTexts.set(e.name, {
-      words: wordsIn(single), groupWords: wordsIn(e.group), gearWords: wordsIn(e.gear), place: placeInGroup.get(e.name) ?? 0,
+      also: also.split(", ").map(squash), words: wordsIn(single + " " + also), groupWords: wordsIn(e.group), gearWords: wordsIn(e.gear), place: placeInGroup.get(e.name) ?? 0,
       starts: words.map((_, i) => words.slice(0, i).join("").length), // where each word starts in "find"
       find: squash(e.name),
-      findAll: squash(single) + " " + squash(e.group) + " " + squash(e.gear),
+      findAll: [single, ...also.split(", "), e.group, e.gear].map(squash).join(" "),
     });
   }
   return searchTexts.get(e.name);
@@ -1606,28 +1665,57 @@ function pickFrom(title, oldName, choose) {
   drawResults();
 }
 
-// Does this exercise match one typed word? Also tries gym shorthand and drops a plural "s".
+// "curls" to "curl", "crunches" to "crunch".
+const oneOf = (word) => (/(ch|sh|ss|x)es$/.test(word) ? word.slice(0, -2) : word.length > 2 && /[^s]s$/.test(word) ? word.slice(0, -1) : word);
+// Everything one typed word can stand for: itself, without the plural "s", and gym shorthand.
+const formsOf = (word) => (SHORTHAND[word] ? [word, SHORTHAND[word]] : [...new Set([word, oneOf(word), SHORTHAND[oneOf(word)]])].filter(Boolean));
+
+// A typing mistake, like "dumbell": use the closest word the list knows. Only for words that match nothing.
+let knownWords = null;
+function fixTypo(word) {
+  if (word.length < 5 || picking.list.some((e) => wordMatches(e, word))) return word;
+  knownWords = knownWords || [...new Set(LIBRARY.filter((e) => !e.rare).flatMap((e) => searchText(e).words))].filter((w) => w.length > 3);
+  const most = word.length > 7 ? 2 : 1;
+  const close = knownWords.map((w) => ({ w, off: lettersOff(word, w) })).sort((a, b) => a.off - b.off)[0];
+  return close && close.off <= most ? close.w : word;
+}
+// How many letters to add, drop or change to get from one word to the other.
+function lettersOff(a, b) {
+  let row = Array.from({ length: b.length + 1 }, (_, n) => n);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length];
+}
+
+// Does this exercise match one typed word?
 function wordMatches(e, word) {
-  const tries = [word, SHORTHAND[word], word.length > 2 && word.endsWith("s") && !SHORTHAND[word] ? word.slice(0, -1) : null].filter(Boolean);
-  return tries.some((t) => t.split(" ").every((part) => e.findAll.includes(squash(part))));
+  return formsOf(word).some((t) => t.split(" ").every((part) => e.findAll.includes(squash(part))));
 }
 
 function findExercises(typed) {
-  const words = typed.toLowerCase().split(/[\s-]+/).filter((w) => squash(w));
+  const words = typed.toLowerCase().split(/[\s-]+/).filter((w) => squash(w)).map(fixTypo);
+  const groups = GROUPS_FOR[words.join(" ")];
   const whole = squash(words.map((w) => SHORTHAND[w] || w).join(""));
-  const singular = whole.replace(/s$/, "");
+  const singular = squash(words.map((w) => formsOf(w).at(-1)).join(""));
   const found = picking.list.filter((e) => (!e.rare || [whole, singular, squash(typed)].includes(e.find)) &&
     (picking.group === "All muscles" || e.group === picking.group) &&
     (picking.gear === "Any equipment" || e.gear === picking.gear || (picking.gear === "Other equipment" && !picking.gears.includes(e.gear))) &&
-    words.every((w) => wordMatches(e, w)));
+    (groups ? groups.includes(e.group) : words.every((w) => wordMatches(e, w))));
   // Best first: the exact name, then names or muscles that start with your words, then the rest of
   // the whole words, then bits inside other words ("lat" in "plate"). Ties: ones you've done, then common ones.
-  const forms = (w) => [w, w.length > 2 && w.endsWith("s") && !SHORTHAND[w] ? w.slice(0, -1) : null, ...(SHORTHAND[w] || "").split(" ")].filter(Boolean).map(squash);
+  const forms = (w) => formsOf(w).flatMap((f) => f.split(" ")).map(squash);
   const startsAny = (list, w) => forms(w).some((f) => list.some((x) => x.startsWith(f)));
   const isWord = (list, w) => forms(w).some((f) => list.some((x) => x === f || x === f + "s"));
   const score = (e) => {
     if (!words.length) return 0;
-    if (e.find === whole || e.find === singular) return 5;
+    if (groups) return 0;
+    if (e.find === whole || e.find === singular) return 6;
+    if (e.also.includes(whole) || e.also.includes(singular)) return 5;
+    if (words.every((w) => isWord(e.groupWords, w))) return 4.8;
+    if (e.find.includes(singular) && words.every((w) => isWord(e.words, w))) return 4.5;
     if (words.every((w) => isWord([...e.words, ...e.groupWords], w))) return 4;
     if (e.starts.some((at) => e.find.startsWith(singular, at)) || words.every((w) => startsAny([...e.words, ...e.groupWords], w))) return 3;
     return words.every((w) => startsAny([...e.words, ...e.groupWords, ...e.gearWords], w)) ? 2 : 1;
@@ -1794,7 +1882,7 @@ const actions = {
   "hide-own": (d) => {
     const hide = (hidden) => {
       catchUp();
-      data.custom = data.custom.map((c) => (c.name === d.name ? { ...c, hidden } : c));
+      data.custom = data.custom.map((c) => (c.name === d.name ? { ...c, hidden: hidden || undefined } : c));
       save();
       draw();
     };
@@ -1858,6 +1946,8 @@ const actions = {
   import: () => $("#file").click(),
   snooze: () => { catchUp(); data.remindAfter = Date.now() + DAY_MS; save(); draw(); },
   install: async () => { const prompt = installPrompt; installPrompt = null; await prompt.prompt(); draw(); },
+  hold: (d) => startHold(+d.i, +d.s),
+  "hold-stop": stopHold,
   "rest-less": () => setTimer({ ...timer, end: timer.end - 15000 }),
   "rest-more": () => { const left = (timer.end - Date.now()) / 1000 + 15; setTimer({ ...timer, end: timer.end + 15000, total: Math.max(timer.total, left) }); },
   "rest-stop": () => setTimer(null),

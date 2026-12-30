@@ -179,7 +179,7 @@ nav a[aria-current] { color: #ffffff; border-width: 4px 5px 1px 4px; border-imag
 .list > .sort.dragging { margin: 0 -1px -3px; }
 .dragging small { color: #000000; }
 .week + .card { margin-top: 6px; }
-.week + .card .hint { color: var(--soft); }
+.card .choice + .hint { color: var(--soft); margin: 4px 0 0; }
 .list h3 { margin: 3px 1px 0; font: inherit; color: var(--soft); }
 .list > [aria-checked="true"] { border-image-source: var(--done); padding: 1px 2px 0; }
 .list > [aria-checked="true"], .list > [aria-checked="true"] small { color: #ffffff; }
@@ -230,6 +230,7 @@ dialog.full[open]:has(.pickhead) { display: grid; grid-template-rows: auto 1fr a
 .line { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .line .big { margin: 0; }
 .barline { margin: 4px 0; }
+.line .choice.unit { margin: 0; width: 80px; }
 .barline input { width: 46px; text-align: center; }
 .big { display: flex; align-items: center; }
 .big button { width: 26px; }

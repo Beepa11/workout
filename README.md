@@ -30,6 +30,7 @@ Your workouts are stored only on your phone. They are never uploaded to GitHub. 
 ## Good to know
 
 - **Back up.** Uninstalling the app or clearing Chrome's site data can erase your workouts. The app reminds you every 2 weeks when you open it. Export, then copy the file from Downloads to Google Drive.
+- **Pounds or kilograms.** Settings > Weights switches everything. Each exercise can also have its own unit in its ••• menu. Weights are saved in pounds and shown in either one.
 - **Rest timer.** Keep the app on screen. Android web apps can't vibrate while the screen is off or another app is open. The app keeps the screen on for you during a workout.
 - **No vibration?** Check Settings > Sounds and vibration on the phone. Battery saver can also let the screen turn off.
 

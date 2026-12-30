@@ -7,7 +7,9 @@
 const DAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const WEEK = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAMES = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
-const WEIGHT_STEPS = [1, 2.5, 5, 10]; // choices for how many pounds the + button adds
+const UNITS = { lb: "Pounds", kg: "Kilograms" };
+const WEIGHT_STEPS = { lb: [1, 2.5, 5, 10], kg: [0.5, 1, 2.5, 5] }; // choices for how much the + button adds
+const KG = 0.45359237; // one pound in kilograms, exactly
 const BACKUP_EVERY_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -54,7 +56,7 @@ const THEMES = {
   dark: { name: "Dark", bar: "#202125" },
 };
 
-const emptyData = () => ({ version: VERSION, workouts: {}, plan: {}, titles: {}, inOrder: false, custom: [], notes: {}, steps: {}, bars: {}, theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
+const emptyData = () => ({ version: VERSION, workouts: {}, plan: {}, titles: {}, inOrder: false, custom: [], notes: {}, steps: {}, kgSteps: {}, bars: {}, unit: "lb", units: {}, theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
 let sessionIndex = null; // see sessionsOf
 let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
 let skipped = 0; // how many damaged workouts cleanData left out
@@ -168,7 +170,14 @@ function cleanData(raw) {
     if (toNumber(bar, 300) !== null) clean.bars[name.slice(0, 80)] = toNumber(bar, 300);
   }
   for (const [name, step] of Object.entries(raw.steps || {})) {
-    if (WEIGHT_STEPS.includes(step)) clean.steps[name.slice(0, 80)] = step;
+    if (WEIGHT_STEPS.lb.includes(step)) clean.steps[name.slice(0, 80)] = step;
+  }
+  for (const [name, step] of Object.entries(raw.kgSteps || {})) {
+    if (WEIGHT_STEPS.kg.includes(step)) clean.kgSteps[name.slice(0, 80)] = step;
+  }
+  clean.unit = raw.unit === "kg" ? "kg" : "lb";
+  for (const [name, unit] of Object.entries(raw.units || {})) {
+    if (unit === "lb" || unit === "kg") clean.units[name.slice(0, 80)] = unit;
   }
   clean.theme = Object.hasOwn(THEMES, raw.theme) ? raw.theme : "light";
   clean.beep = Boolean(raw.beep);
@@ -230,6 +239,38 @@ function dayFor(date) {
   return days.find((d) => WEEK.indexOf(d) > WEEK.indexOf(last.day)) || days[0];
 }
 
+// POUNDS AND KILOGRAMS. Weights and bars are always SAVED in pounds, to two decimals. That is fine enough
+// that any kilogram number you type comes back exactly. Only what you see and type is converted, so
+// switching back and forth never changes your history.
+const unitOf = (name) => data.units[name] || data.unit;
+const shown = (name, lb) => (lb === null || unitOf(name) === "lb" ? lb : Math.round(lb * KG * 100) / 100);
+const toLb = (name, typed) => (typed === null || unitOf(name) === "lb" ? typed : Math.round((typed / KG) * 100) / 100);
+// Changing units gives odd numbers, like 135 lb = 61.23 kg. No weights in the gym make those.
+// Odd here but round in the other unit means it was converted, not typed.
+const isRound = (weight) => Math.abs(weight * 4 - Math.round(weight * 4)) < 0.001;
+function isOdd(name, weight) {
+  const other = unitOf(name) === "kg" ? 1 / KG : KG; // turns this unit into the other one
+  const near = Math.round(weight * other * 4) / 4;
+  return !isRound(weight) && Math.abs(near / other - weight) < 0.006;
+}
+// One tap up or down. An odd number goes to the next round one.
+function nudge(name, weight, by) {
+  const step = stepOf(name);
+  return Math.max(0, isOdd(name, weight) ? (by > 0 ? Math.ceil(weight / step) : Math.floor(weight / step)) * step : weight + step * by);
+}
+// Last time's weight, ready to use today. An odd one is rounded to the lighter side (for a machine
+// that helps you, to more help).
+function loadable(name, lb) {
+  const weight = shown(name, lb);
+  if (!weight || !isOdd(name, weight)) return lb;
+  const easier = nudge(name, weight, info(name).kind === "assist" ? 1 : -1);
+  return easier ? toLb(name, easier) : lb;
+}
+
+// How much one tap adds for this exercise, in the unit you see.
+const isSmall = (name) => SMALL_STEPS.test(name) && !/machine/i.test(name);
+const stepOf = (name) => (unitOf(name) === "kg" ? data.kgSteps[name] || (isSmall(name) ? 1 : 2.5) : data.steps[name] || (isSmall(name) ? 2.5 : 5));
+
 // What we are looking at on the workout screen.
 let view = pickStart();
 let current = openWorkout(view.date, view.day);
@@ -255,9 +296,6 @@ function openWorkout(date, day) {
   // Not started yet: build it from the plan. It is stored once you change something.
   return { date, day, updated: 0, title: titleOf(day), items: planFor(day).map((p) => newItem(p, date, day)) };
 }
-
-// How many pounds one tap adds for this exercise.
-const stepOf = (name) => data.steps[name] || (SMALL_STEPS.test(name) && !/machine/i.test(name) ? 2.5 : 5);
 
 // If the app is also open in a Chrome tab, start from whatever that copy saved,
 // so an old copy can never wipe newer workouts.
@@ -312,7 +350,7 @@ function newItem(p, date, day) {
   const last = lastSession(p.name, date, day);
   const sets = Array.from({ length: p.sets }, (_, i) => {
     const before = lastSet(last, i);
-    return { w: before ? before.w : null, r: before ? before.r : p.lo, rir: null, done: false };
+    return { w: before ? loadable(p.name, before.w) : null, r: before ? before.r : p.lo, rir: null, done: false };
   });
   return { name: p.name, lo: p.lo, hi: p.hi, rest: p.rest, ...(p.link ? { link: true } : {}), bumped: false, sets };
 }
@@ -360,7 +398,7 @@ const linkButton = (list, i, act, at) => (list.length < 2 ? "" :
 // A jump over 10% gets a gentler tip.
 function harderText(name, when, sets = []) {
   const e = info(name);
-  if (e.kind === "assist") return `Use ${stepOf(name)} lb less help ${when}.`;
+  if (e.kind === "assist") return `Use ${stepOf(name)} ${unitOf(name)} less help ${when}.`;
   if (HARDER_TIPS[name]) return HARDER_TIPS[name];
   if (/negatives/i.test(name)) return "Lower more slowly.";
   if (/^foot-assisted/i.test(name)) return "Use less help from your feet.";
@@ -368,8 +406,8 @@ function harderText(name, when, sets = []) {
   if (e.gear === "Band") return "Use a stronger band.";
   if (e.kind === "body") return "Add a little weight, or pick a harder version.";
   if (e.kind === "time") return isLoaded(e) ? `Add weight or go longer ${when}.` : `Go a little longer ${when}.`;
-  const weight = Math.min(...sets.map((s) => s.w || Infinity));
-  return `Add ${stepOf(name)} lb ${when}${stepOf(name) > weight * 0.1 ? ", or do more reps first if that's too big a jump" : ""}.`;
+  const weight = Math.min(...sets.map((s) => shown(name, s.w) || Infinity));
+  return `Add ${stepOf(name)} ${unitOf(name)} ${when}${stepOf(name) > weight * 0.1 ? ", or do more reps first if that's too big a jump" : ""}.`;
 }
 
 // Did this set beat everything before it? Same weight with more reps counts too.
@@ -392,18 +430,25 @@ function bestsIn(item) {
 
 const PLATE_GEAR = ["Barbell", "EZ bar", "Trap bar", "Safety bar", "Football bar", "Cambered bar", "Axle bar", "Log", "Smith machine", "Dumbbell"];
 const takesPlates = (e) => PLATE_GEAR.includes(e.gear) && ["weight", "time"].includes(e.kind) && !isSimple(e) && !/landmine|t-bar|meadows/i.test(e.name);
-// What the bar or dumbbell handle weighs. A normal barbell is 45 lb. Other bars vary
+// What the bar or dumbbell handle weighs. A normal barbell is 45 lb, or 20 kg. Other bars vary
 // too much to guess, so nothing shows until you fill it in from the ••• menu.
-const barOf = (e) => data.bars[e.name] ?? (e.gear === "Barbell" ? 45 : null);
+const normalBar = (name) => (unitOf(name) === "kg" ? 20 : 45);
+function barOf(e) {
+  const mine = data.bars[e.name];
+  if (mine === undefined) return e.gear === "Barbell" ? normalBar(e.name) : null;
+  return [45, 44.09].includes(mine) ? normalBar(e.name) : shown(e.name, mine); // gyms use these two as the same bar
+}
+const PLATES = { lb: [45, 35, 25, 10, 5, 2.5, 1.25], kg: [25, 20, 15, 10, 5, 2.5, 1.25] };
 // Which plates go on each side. Empty when they can't add up to that weight.
-function platesText(e, w) {
+function platesText(e, lb) {
+  const w = shown(e.name, lb);
   const bar = takesPlates(e) ? barOf(e) : null;
   if (bar === null || !w || w < bar) return "";
-  const what = bar ? `${bar} lb ${e.gear === "Dumbbell" ? "handle" : "bar"}` : "";
+  const what = bar ? `${bar} ${unitOf(e.name)} ${e.gear === "Dumbbell" ? "handle" : "bar"}` : "";
   if (w === bar) return `Just the ${what}`;
   let left = (w - bar) / 2;
   const plates = [];
-  for (const plate of [45, 35, 25, 10, 5, 2.5, 1.25]) while (left >= plate) { plates.push(plate); left -= plate; }
+  for (const plate of PLATES[unitOf(e.name)]) while (left >= plate) { plates.push(plate); left -= plate; }
   return left ? "" : `${what}${what && ", "}${plates.join(" + ")} each side`;
 }
 
@@ -417,12 +462,13 @@ function setText(e, s) {
   const reps = s.r === null ? "–" : s.r;
   if (e.kind === "cardio") return reps + " min";
   const amount = e.kind === "time" ? reps + " sec" : reps;
-  if (e.kind === "assist") return `${s.w ?? "–"} lb help × ${amount}`;
+  const unit = unitOf(e.name), weight = shown(e.name, s.w);
+  if (e.kind === "assist") return `${weight ?? "–"} ${unit} help × ${amount}`;
   if (!s.w) {
-    if (e.kind === "weight" && e.gear !== "Band") return `– lb × ${amount}`;
+    if (e.kind === "weight" && e.gear !== "Band") return `– ${unit} × ${amount}`;
     return e.kind === "time" ? amount : plural(reps, "rep");
   }
-  return `${isLoaded(e) ? "" : "+"}${s.w} lb × ${amount}`;
+  return `${isLoaded(e) ? "" : "+"}${weight} ${unit} × ${amount}`;
 }
 const leftText = (s) => (s.rir === null ? "" : `, ${s.rir === 3 ? "3+" : s.rir} left`);
 
@@ -686,7 +732,7 @@ function cardHtml(i) {
   else if (last && !item.bumped && !weightChanged(item, last) && !item.sets.some((s) => s.done) && last.items.every((x) => progress(x) === "up")) {
     const canApply = !HARDER_TIPS[item.name] && (e.kind === "weight" || e.kind === "assist") && last.sets.some((s) => s.w !== null);
     tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "today", last.sets)}</p>
-      ${canApply ? `<button data-do="bump" data-i="${i}">${e.kind === "assist" ? "−" : "+"}${stepOf(item.name)} lb</button>` : ""}</div>`;
+      ${canApply ? `<button data-do="bump" data-i="${i}">${e.kind === "assist" ? "−" : "+"}${stepOf(item.name)} ${unitOf(item.name)}</button>` : ""}</div>`;
   }
 
   const bests = bestsIn(item);
@@ -737,12 +783,12 @@ function setHtml(i, s, e, last, best) {
       <input id="${field}${i}-${s}" data-f="${field}" ${at} inputmode="${mode}" autocomplete="off" placeholder="–" value="${value ?? ""}">
       <button data-do="step" data-f="${field}" data-by="1" ${at} aria-label="More ${name}">+</button>
     </div>`;
-  const weightName = e.kind === "assist" ? "lb of help" : !isLoaded(e) ? "lb added" : ["Dumbbell", "Kettlebell"].includes(e.gear) ? "lb each" : "lb";
+  const weightName = unitOf(e.name) + (e.kind === "assist" ? " of help" : !isLoaded(e) ? " added" : ["Dumbbell", "Kettlebell"].includes(e.gear) ? " each" : "");
 
   return `<div class="set open ${set.done ? "done" : ""}">
     <button class="openhead" data-do="close" ${at}><b>${label}</b><span>${lastText}</span></button>
     <div class="steppers ${isSimple(e) ? "one" : ""}">
-      ${isSimple(e) ? "" : stepper("w", weightName, set.w, "decimal")}
+      ${isSimple(e) ? "" : stepper("w", weightName, shown(e.name, set.w), "decimal")}
       ${stepper("r", { time: "seconds", cardio: "minutes" }[e.kind] || "reps", set.r, "numeric")}
     </div>
     ${takesPlates(e) && barOf(e) !== null ? `<p class="plates">${platesText(e, set.w)}</p>` : ""}
@@ -757,7 +803,7 @@ function setHtml(i, s, e, last, best) {
 
 // Did you already pick a different weight from last time?
 function weightChanged(item, last) {
-  return item.sets.some((s, n) => (s.w ?? 0) !== (lastSet(last, n).w ?? 0));
+  return item.sets.some((s, n) => (s.w ?? 0) !== (loadable(item.name, lastSet(last, n).w) ?? 0));
 }
 
 function redrawCard(i) {
@@ -786,23 +832,29 @@ function changeNumber(i, s, field, value) {
     if (text) text.textContent = setText(e, set) + (set.done ? leftText(set) : "");
   });
   const box = card.querySelector(`input[data-f="${field}"][data-s="${s}"]`);
-  if (box && box !== document.activeElement) box.value = value ?? "";
+  if (box && box !== document.activeElement) box.value = (field === "w" ? shown(item.name, value) : value) ?? "";
   const plates = card.querySelector(".plates");
   if (plates && field === "w") plates.textContent = platesText(e, value);
-  // You changed the weight yourself, so take away the "+5 lb" button.
+  // You changed the weight yourself, so take away the "+5" button.
   const bump = card.querySelector('[data-do="bump"]');
   if (bump && field === "w") bump.closest(".tip").remove();
 }
+
+// A weight in the unit you see, turned into what gets saved.
+const typedWeight = (name, value, most = 2000) => toNumber(toLb(name, toNumber(value, 9999)), most);
 
 function stepNumber(button) {
   const { i, s, f, by } = button.dataset;
   const e = info(current.items[i].name);
   const now = current.items[i].sets[s][f];
-  const step = f === "w" ? stepOf(e.name) : e.kind === "time" || e.kind === "cardio" ? 5 : 1;
-  // An empty barbell weighs 45, so start there.
-  const next = f === "w" && now === null && by > 0 && e.gear === "Barbell" && takesPlates(e) ? barOf(e) || 45 : (now ?? 0) + step * by;
   document.activeElement.blur();
-  changeNumber(+i, +s, f, toNumber(next, f === "w" ? 2000 : 999));
+  if (f === "w") {
+    // Start at the empty bar.
+    const next = now === null && by > 0 && e.gear === "Barbell" && takesPlates(e) ? barOf(e) || normalBar(e.name) : nudge(e.name, shown(e.name, now) ?? 0, +by);
+    return changeNumber(+i, +s, f, typedWeight(e.name, next));
+  }
+  const step = e.kind === "time" || e.kind === "cardio" ? 5 : 1;
+  changeNumber(+i, +s, f, toNumber((now ?? 0) + step * by, 999));
 }
 
 // Is this workout happening now, not an old one?
@@ -952,16 +1004,16 @@ function metricsFor(e, sessions) {
     const values = sets.map(fn).filter((v) => v !== null);
     return values.length ? Math.max(...values) : null;
   };
-  const weight = { id: "weight", label: "Top weight", unit: "lb", note: "", get: best((s) => s.w) };
+  const weight = { id: "weight", label: "Top weight", unit: unitOf(e.name), note: "", get: best((s) => shown(e.name, s.w)) };
   const reps = { id: "reps", label: { time: "Longest set", cardio: "Minutes" }[e.kind] || "Most reps", unit: repWord(e), note: "", get: best((s) => s.r) };
   const strength = {
-    id: "strength", label: "Est. 1RM", unit: "lb",
+    id: "strength", label: "Est. 1RM", unit: unitOf(e.name),
     note: "A rough guess at the most you could lift once, from sets of 10 reps or fewer.",
-    get: best((s) => (s.w && s.r && s.r <= 10 ? Math.round(s.w * (s.r === 1 ? 1 : 1 + s.r / 30)) : null)),
+    get: best((s) => (s.w && s.r && s.r <= 10 ? Math.round(shown(e.name, s.w) * (s.r === 1 ? 1 : 1 + s.r / 30)) : null)),
   };
   if (e.kind === "weight") return sessions.some((s) => strength.get(s.sets) !== null) ? [weight, strength] : [weight];
   if (e.kind === "assist") {
-    const least = (sets) => { const v = sets.map((s) => s.w).filter((x) => x !== null); return v.length ? Math.min(...v) : null; };
+    const least = (sets) => { const v = sets.map((s) => shown(e.name, s.w)).filter((x) => x !== null); return v.length ? Math.min(...v) : null; };
     return [{ ...weight, label: "Least help", note: "Lower is better: less help from the machine.", get: least }, reps];
   }
   return e.kind !== "cardio" && sessions.some((s) => s.sets.some((x) => x.w)) ? [reps, { ...weight, label: isLoaded(e) ? "Top weight" : "Added weight" }] : [reps];
@@ -1032,7 +1084,7 @@ function drawChart(points, metric) {
     <path class="line" d="${line}"/>
     ${crowded ? "" : points.map((p, i) => dot(x(i), y(p.value), 3, "line")).join("")}
     <rect class="line pick" width="5" height="5"/>
-    <text class="end" x="${x(points.length - 1) + 4}" y="${y(values.at(-1)) + 4}">${values.at(-1)}</text>
+    <text class="end" x="${x(points.length - 1) + 4}" y="${y(values.at(-1)) + 4}">${Math.round(values.at(-1) * 10) / 10}</text>
     <text x="${x(0)}" y="${H - 3}" text-anchor="${points.length > 1 ? "start" : "middle"}">${short(points[0].date)}</text>
     ${points.length > 1 && t[0] !== t.at(-1) ? `<text x="${x(points.length - 1)}" y="${H - 3}" text-anchor="end">${short(points.at(-1).date)}</text>` : ""}
   </svg>`;
@@ -1100,6 +1152,10 @@ function drawSettings() {
     </section>
     <section class="card"><h2>Look</h2>
       <div class="choice">${Object.entries(THEMES).map(([t, look]) => `<button data-do="theme" data-id="${t}" aria-pressed="${data.theme === t}">${look.name}</button>`).join("")}</div>
+    </section>
+    <section class="card"><h2>Weights</h2>
+      <div class="choice">${Object.entries(UNITS).map(([u, name]) => `<button data-do="unit" data-u="${u}" aria-pressed="${data.unit === u}">${name}</button>`).join("")}</div>
+      <p class="hint">Converts your history too. To change just one exercise, use its ••• menu.</p>
     </section>
     <section class="card"><h2>Rest timer</h2>
       <div class="line"><span>New exercises</span>${bigStepper("default-rest", clock(data.rest))}</div>
@@ -1183,7 +1239,7 @@ function combine(mine, other) {
     if (!both.workouts[id] || w.updated > both.workouts[id].updated) both.workouts[id] = w;
   }
   for (const c of other.custom) if (!both.custom.some((m) => m.name === c.name)) both.custom.push(c);
-  for (const what of ["notes", "steps", "bars"]) both[what] = { ...other[what], ...both[what] };
+  for (const what of ["notes", "steps", "kgSteps", "bars", "units"]) both[what] = { ...other[what], ...both[what] };
   if (!WEEK.some((day) => (both.plan[day] || []).length)) Object.assign(both, { plan: other.plan, titles: other.titles, inOrder: other.inOrder });
   return both;
 }
@@ -1463,8 +1519,8 @@ function showMenu(i) {
     <div class="line"><span>Lowest ${unit}</span>${bigStepper("lo-" + i, item.lo)}</div>
     <div class="line"><span>Top ${unit}</span>${bigStepper("hi-" + i, item.hi)}</div>
     <div class="line"><span>Rest</span>${bigStepper("rest-" + i, clock(item.rest))}</div>
-    ${isSimple(info(item.name)) ? "" : `<p class="ask">Weight jump, in pounds</p>
-    <div class="choice">${WEIGHT_STEPS.map((n) => `<button data-do="weight-step" data-i="${i}" data-n="${n}" aria-pressed="${stepOf(item.name) === n}">${n}</button>`).join("")}</div>`}
+    ${isSimple(info(item.name)) ? "" : `<div class="line barline"><span>Weight jump</span><div class="choice unit">${Object.keys(UNITS).map((u) => `<button data-do="unit" data-i="${i}" data-u="${u}" aria-pressed="${unitOf(item.name) === u}">${u}</button>`).join("")}</div></div>
+    <div class="choice">${WEIGHT_STEPS[unitOf(item.name)].map((n) => `<button data-do="weight-step" data-i="${i}" data-n="${n}" aria-pressed="${stepOf(item.name) === n}">${n}</button>`).join("")}</div>`}
     ${takesPlates(e) ? `<div class="line barline"><label for="bar">${e.gear === "Dumbbell" ? "Handle weight" : "Bar weight"}</label><input id="bar" data-i="${i}" inputmode="decimal" autocomplete="off" placeholder="–" value="${barOf(e) ?? ""}"></div>
     ${e.gear === "Dumbbell" ? `<p class="hint">Only for dumbbells you load with plates.</p>` : ""}` : ""}
     ${linkButton(current.items, i, "link", `data-i="${i}"`)}
@@ -1799,10 +1855,10 @@ const actions = {
   done: (d) => toggleDone(+d.i, +d.s),
   bump: (d) => {
     const item = current.items[d.i];
-    const by = info(item.name).kind === "assist" ? -stepOf(item.name) : stepOf(item.name);
+    const by = info(item.name).kind === "assist" ? -1 : 1;
     changeWithUndo("Weight updated", () => {
       item.bumped = true;
-      for (const set of item.sets) { if (set.w !== null) set.w = Math.max(0, set.w + by); set.r = item.lo; }
+      for (const set of item.sets) { if (set.w !== null) set.w = typedWeight(item.name, nudge(item.name, shown(item.name, set.w), by)); set.r = item.lo; }
     });
   },
   "add-set": (d) => {
@@ -1840,10 +1896,24 @@ const actions = {
   note: (d) => showNote(+d.i),
   "weight-step": (d) => {
     catchUp();
-    data.steps[current.items[d.i].name] = +d.n;
+    const { name } = current.items[d.i];
+    data[unitOf(name) === "kg" ? "kgSteps" : "steps"][name] = +d.n;
     save();
     drawWorkout();
     showMenu(+d.i);
+  },
+  // The unit for one exercise (from its ••• menu), or for everything (from Settings).
+  unit: (d) => {
+    catchUp();
+    if (d.i === undefined) data.unit = d.u;
+    else {
+      const { name } = current.items[d.i];
+      if (d.u === data.unit) delete data.units[name]; else data.units[name] = d.u;
+    }
+    save();
+    current = openWorkout(view.date, view.day);
+    draw();
+    if (d.i !== undefined) showMenu(+d.i);
   },
   "history-tab": (d) => { historyTab = d.id; draw(); },
   month: (d) => { monthBack = Math.max(0, monthBack + +d.by); draw(); },
@@ -1968,7 +2038,7 @@ document.addEventListener("pointerdown", () => { lastTouch = Date.now(); updateA
 
 document.addEventListener("input", (event) => {
   const box = event.target;
-  if (box.dataset.f) changeNumber(+box.dataset.i, +box.dataset.s, box.dataset.f, toNumber(box.value, box.dataset.f === "w" ? 2000 : 999));
+  if (box.dataset.f) changeNumber(+box.dataset.i, +box.dataset.s, box.dataset.f, box.dataset.f === "w" ? typedWeight(current.items[box.dataset.i].name, box.value) : toNumber(box.value, 999));
   if (box.id === "search") { picking.shown = PAGE; drawResults(); }
   if (box.id === "day-title") {
     dropUndo();
@@ -1979,7 +2049,7 @@ document.addEventListener("input", (event) => {
   if (box.id === "bar") {
     catchUp();
     const { name } = current.items[box.dataset.i];
-    const weight = toNumber(box.value, 300);
+    const weight = typedWeight(name, box.value, 300);
     if (weight === null) delete data.bars[name]; else data.bars[name] = weight;
     save();
     redrawCard(+box.dataset.i);

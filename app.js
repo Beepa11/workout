@@ -470,7 +470,7 @@ function bestsIn(item) {
 const PLATE_GEAR = ["Barbell", "EZ bar", "Trap bar", "Safety bar", "Football bar", "Cambered bar", "Axle bar", "Log", "Smith machine", "Dumbbell"];
 const takesPlates = (e) => PLATE_GEAR.includes(e.gear) && ["weight", "time"].includes(e.kind) && !isSimple(e) && !/landmine|t-bar|meadows/i.test(e.name);
 // What the bar or dumbbell handle weighs. A normal barbell is 45 lb, or 20 kg. Other bars vary
-// too much to guess, so nothing shows until you fill it in from the ••• menu.
+// too much to guess, so nothing shows until you fill it in: bars in the plate picker, dumbbell handles in the ••• menu.
 const normalBar = (name) => (unitOf(name) === "kg" ? 20 : 45);
 function barOf(e) {
   const mine = data.bars[e.name];
@@ -1231,10 +1231,9 @@ function drawSettings() {
   const done = workoutsDone();
   $("#screen").innerHTML = `<header class="top"><h1>Settings</h1></header>
     ${installNote()}
-    <section class="card"><h2>My split</h2>
+    <section class="card"><h2>Split and saved workouts</h2>
       <p>${hasPlan() ? plannedDays().map((d) => esc(data.titles[d] || dayName(d))).join(", ") : "Nothing planned yet."}</p>
-      <a class="button wide" href="#plan">Edit my split</a>
-      <p class="hint">Saved workouts and splits are in there too.</p>
+      <a class="button wide" href="#plan">Edit</a>
     </section>
     <section class="card"><h2>Backup</h2>
       <p>${plural(done.length, "workout")}, only on this phone. ${data.lastExport ? "Last backup: " + niceDate(dateKey(new Date(data.lastExport))) + "." : "No backup yet."}</p>
@@ -1486,18 +1485,18 @@ function drawPlan(day) {
       <header class="top"><h1>My split</h1></header>
       <p class="hint">Tap a day to fill it. Drag to move it.</p>
       <div class="list week" data-sort="week">${WEEK.map((d) => `<div class="sort" data-id="${d}"><a href="#plan/${d}"><b>${planFor(d).length || !data.inOrder ? esc(dayLabel(d)) : dayName(d)}</b>
-        <small>${planFor(d).length ? plural(planFor(d).length, "exercise") : "Nothing yet"}</small></a>${GRIP}</div>`).join("")}</div>
+        <small>${planFor(d).length ? plural(planFor(d).length, "exercise") : "No exercises"}</small></a>${GRIP}</div>`).join("")}</div>
       <section class="card"><h2>Schedule</h2>
         <div class="choice">${[[false, "Fixed days"], [true, "In order"]].map(([on, label]) => `<button data-do="schedule" data-on="${on ? 1 : ""}" aria-pressed="${data.inOrder === on}">${label}</button>`).join("")}</div>
         <p class="hint">${data.inOrder ? "The app opens the next workout in line, whatever day it is. Miss a day and nothing is skipped." : "Each workout stays on its weekday, even if you miss one."}</p>
       </section>
       ${hasPlan() ? `<button class="wide danger" data-do="clear-week">Clear the whole week</button>` : ""}
       <h2 class="listhead">Saved workouts</h2>
-      <p class="hint">Do these on any day, whatever your split is.</p>
+      ${savedIds().length ? "" : `<p class="hint">Do these on any day, whatever your split is.</p>`}
       <div class="list">${savedIds().map((id) => `<a href="#plan/${id}"><b>${esc(titleOf(id))}</b><small>${plural(planFor(id).length, "exercise")}</small></a>`).join("")}</div>
       <button class="wide" data-do="new-saved">New saved workout</button>
-      <h2 class="listhead">Saved splits</h2>
-      <p class="hint">Try a new split and come back to this one later.</p>
+      ${hasPlan() || data.splits.length ? `<h2 class="listhead">Saved splits</h2>` : ""}
+      ${hasPlan() && !data.splits.length ? `<p class="hint">Save this one, and you can try another and come back.</p>` : ""}
       <div class="list">${data.splits.map((x, n) => `<button data-do="split" data-n="${n}"><b>${esc(x.name)}</b><small>${plural(plannedIn(x), "day")}${isCurrentSplit(x) ? " · in use" : ""}</small></button>`).join("")}</div>
       ${hasPlan() && !data.splits.some(isCurrentSplit) ? `<button class="wide" data-do="save-split">Save this split</button>` : ""}`;
     return;
@@ -1650,10 +1649,11 @@ function showMenu(i) {
     <div class="line"><span>Lowest ${unit}</span>${bigStepper("lo-" + i, item.lo)}</div>
     <div class="line"><span>Top ${unit}</span>${bigStepper("hi-" + i, item.hi)}</div>
     <div class="line"><span>Rest</span>${bigStepper("rest-" + i, clock(item.rest))}</div>
-    ${isSimple(info(item.name)) ? "" : `<div class="line barline"><span>Weight jump</span><div class="choice unit">${Object.keys(UNITS).map((u) => `<button data-do="unit" data-i="${i}" data-u="${u}" aria-pressed="${unitOf(item.name) === u}">${u}</button>`).join("")}</div></div>
+    ${isSimple(info(item.name)) ? "" : `<div class="line barline"><span>Weight in</span><div class="choice unit">${Object.keys(UNITS).map((u) => `<button data-do="unit" data-i="${i}" data-u="${u}" aria-pressed="${unitOf(item.name) === u}">${u}</button>`).join("")}</div></div>
+    <p>The + button adds:</p>
     <div class="choice">${WEIGHT_STEPS[unitOf(item.name)].map((n) => `<button data-do="weight-step" data-i="${i}" data-n="${n}" aria-pressed="${stepOf(item.name) === n}">${n}</button>`).join("")}</div>`}
-    ${takesPlates(e) ? `<div class="line barline"><label for="bar">${e.gear === "Dumbbell" ? "Handle weight" : "Bar weight"}</label><input id="bar" data-i="${i}" inputmode="decimal" autocomplete="off" placeholder="–" value="${barOf(e) ?? ""}"></div>
-    ${e.gear === "Dumbbell" ? `<p class="hint">Only for dumbbells you load with plates.</p>` : ""}` : ""}
+    ${takesPlates(e) && e.gear === "Dumbbell" ? `<div class="line barline"><label for="bar">Handle weight</label><input id="bar" data-i="${i}" inputmode="decimal" autocomplete="off" placeholder="–" value="${barOf(e) ?? ""}"></div>
+    <p class="hint">Only for dumbbells you load with plates.</p>` : ""}
     ${linkButton(current.items, i, "link", `data-i="${i}"`)}
     <button class="wide" data-do="note" data-i="${i}">${data.notes[item.name] ? "Edit note" : "Add note"}</button>
     <button class="wide danger" data-do="remove" data-i="${i}">Remove exercise</button>
@@ -1661,13 +1661,18 @@ function showMenu(i) {
 }
 
 // PLATE PICKER: tap the plates on one side of the bar, and it works out the total.
-let loading = null; // { i, s, plates }
+let loading = null; // { i, s, plates, tapped }, tapped: you changed the plates here
 function openPlates(i, s) {
-  const { name, sets } = current.items[i];
-  const e = info(name), w = shown(name, sets[s].w), bar = barOf(e) || 0;
-  loading = { i, s, plates: (w && w >= bar && platesFor(e, w, bar)) || [] };
+  loading = { i, s, plates: platesNow(i, s), tapped: false };
   drawPlates();
 }
+// The plates that fit the weight in this set.
+function platesNow(i, s) {
+  const { name, sets } = current.items[i];
+  const e = info(name), w = shown(name, sets[s].w), bar = barOf(e) || 0;
+  return (w && w >= bar && platesFor(e, w, bar)) || [];
+}
+const onSide = (plates) => (plates.length ? plates.join(" + ") + " each side" : "No plates");
 function drawPlates() {
   const { i, s, plates } = loading;
   const { name, sets } = current.items[i];
@@ -1675,10 +1680,10 @@ function drawPlates() {
   showSheet(`<h2>${esc(name)}, set ${s + 1}</h2>
     <p>Tap the plates on one side:</p>
     <div class="platerow">${PLATES[unit].map((n) => `<button data-do="plate" data-n="${n}">${n}</button>`).join("")}</div>
-    <p class="onside">${plates.length ? plates.join(" + ") : "No plates"}</p>
+    <p class="onside">${onSide(plates)}</p>
+    <p class="total">Total: ${shown(name, sets[s].w) ?? "–"} ${unit}</p>
     <div class="row"><button data-do="plate-off" ${plates.length ? "" : "disabled"}>Take one off</button><button data-do="plate-clear">Just the ${what}</button></div>
     <div class="line"><label for="plate-bar">${what === "bar" ? "Bar" : "Handle"} weight</label><span class="barline"><input id="plate-bar" inputmode="decimal" autocomplete="off" placeholder="–" value="${barOf(e) ?? ""}"></span></div>
-    <p class="total">Total: ${shown(name, sets[s].w) ?? "–"} ${unit}</p>
     <button class="main wide" data-do="close-sheet">Done</button>`);
 }
 // Puts bar + plates on both sides in the set.
@@ -1686,6 +1691,7 @@ function savePlates() {
   const { i, s, plates } = loading;
   const { name } = current.items[i];
   const total = (barOf(info(name)) || 0) + 2 * plates.reduce((sum, n) => sum + n, 0);
+  loading.tapped = true;
   changeNumber(i, s, "w", total ? typedWeight(name, total) : null);
 }
 
@@ -2381,8 +2387,10 @@ document.addEventListener("input", (event) => {
     save();
     if (box.id === "bar") redrawCard(+box.dataset.i);
     else {
-      // A different bar with the same plates is a different total.
-      if (loading.plates.length || current.items[loading.i].sets[loading.s].w !== null) savePlates();
+      // If you tapped the plates, a different bar changes the total. If you typed the total, that stays
+      // and the plates change.
+      if (loading.tapped) savePlates(); else loading.plates = platesNow(loading.i, loading.s);
+      $(".onside").textContent = onSide(loading.plates);
       redrawCard(loading.i);
       $(".total").textContent = `Total: ${shown(name, current.items[loading.i].sets[loading.s].w) ?? "–"} ${unitOf(name)}`;
     }

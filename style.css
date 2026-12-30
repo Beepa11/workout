@@ -181,6 +181,7 @@ nav a[aria-current] { color: #ffffff; border-width: 4px 5px 1px 4px; border-imag
 .dragging small { color: #000000; }
 .week + .card { margin-top: 6px; }
 .card .choice + .hint { color: var(--soft); margin: 4px 0 0; }
+.hint + .choice { margin-top: 5px; }
 .list h3 { margin: 3px 1px 0; font: inherit; color: var(--soft); }
 .list > [aria-checked="true"] { border-image-source: var(--done); padding: 1px 2px 0; }
 .list > [aria-checked="true"], .list > [aria-checked="true"] small { color: #ffffff; }

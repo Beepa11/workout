@@ -46,10 +46,12 @@ function toNumber(value, max) {
 
 const SAVE_NAME = "workout-logger";
 const emptyData = () => ({ version: 1, workouts: {}, plan: {}, custom: [], rest: 90, lastExport: null, remindAfter: null });
+let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
 let data = loadData();
 
 function loadData() {
   const saved = localStorage.getItem(SAVE_NAME);
+  lastSaved = saved;
   if (!saved) return emptyData();
   try {
     return cleanData(JSON.parse(saved));
@@ -62,7 +64,9 @@ function loadData() {
 
 function save() {
   try {
-    localStorage.setItem(SAVE_NAME, JSON.stringify(data));
+    const text = JSON.stringify(data);
+    localStorage.setItem(SAVE_NAME, text);
+    lastSaved = text;
     return true;
   } catch (error) {
     toast("Couldn't save. Phone storage may be full. Export a backup in Settings.");
@@ -143,7 +147,7 @@ function pickStart() {
     .filter((w) => w.items.some((i) => i.sets.some((s) => s.done)))
     .filter((w) => w.date === today || (w.date === lateNightDate() && Date.now() - w.updated < 3 * 60 * 60 * 1000))
     .sort((a, b) => b.updated - a.updated)[0];
-  return recent ? { date: recent.date, day: recent.day, open: {} } : { date: today, day: weekdayOf(today), open: {} };
+  return recent ? { date: recent.date, day: recent.day, open: {}, live: true } : { date: today, day: weekdayOf(today), open: {}, live: true };
 }
 
 function openWorkout(date, day) {
@@ -156,6 +160,9 @@ function openWorkout(date, day) {
 function saveWorkout() {
   // Undo would also wipe this newer change, so stop offering it.
   if (undoAction) { undoAction = null; $("#toast").hidden = true; }
+  // If the app is also open in a Chrome tab, start from whatever that copy saved,
+  // so an old copy can never wipe newer workouts.
+  if (localStorage.getItem(SAVE_NAME) !== lastSaved) data = loadData();
   current.updated = Date.now();
   data.workouts[current.date + "_" + current.day] = current;
   if (save() && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -381,7 +388,7 @@ function cardHtml(i) {
   const now = progress(item);
   if (now === "up") tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "next time")}</p></div>`;
   else if (now === "ask") tip = `<div class="tip"><p>You hit the top reps on every set. Tap a set and fill in reps left to see if it's time to go up.</p></div>`;
-  else if (last && !item.bumped && !item.sets.some((s) => s.done) && last.items.every((x) => progress(x) === "up")) {
+  else if (last && !item.bumped && !weightChanged(item, last) && !item.sets.some((s) => s.done) && last.items.every((x) => progress(x) === "up")) {
     const canApply = (e.kind === "weight" || e.kind === "assist") && last.sets.some((s) => s.w !== null);
     tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "today")}</p>
       ${canApply ? `<button data-do="bump" data-i="${i}">${e.kind === "assist" ? "−" : "+"}${WEIGHT_STEP} lb</button>` : ""}</div>`;
@@ -443,6 +450,11 @@ function setHtml(i, s, e, last) {
   </div>`;
 }
 
+// Did you already pick a different weight from last time?
+function weightChanged(item, last) {
+  return item.sets.some((s, n) => (s.w ?? 0) !== (lastSet(last, n).w ?? 0));
+}
+
 function redrawCard(i) {
   const card = document.querySelector(`[data-card="${i}"]`);
   if (card) card.outerHTML = cardHtml(i);
@@ -466,6 +478,9 @@ function changeNumber(i, s, field, value) {
   });
   const box = card.querySelector(`input[data-f="${field}"][data-s="${s}"]`);
   if (box && box !== document.activeElement) box.value = value ?? "";
+  // You changed the weight yourself, so take away the "+5 lb" button.
+  const bump = card.querySelector('[data-do="bump"]');
+  if (bump && field === "w") bump.closest(".tip").remove();
 }
 
 function stepNumber(button) {
@@ -498,7 +513,7 @@ function toggleDone(i, s) {
 }
 
 function showWorkout(date, day) {
-  view = { date, day, open: {} };
+  view = { date, day, open: {}, live: date === dateKey() }; // live: a workout happening now, not an old one
   current = openWorkout(date, day);
 }
 
@@ -511,7 +526,7 @@ function changeWithUndo(message, change) {
   drawWorkout();
   toast(message, () => {
     current = before;
-    view = { date: before.date, day: before.day, open: {} };
+    view = { ...view, date: before.date, day: before.day, open: {} };
     saveWorkout();
     draw();
   });
@@ -959,14 +974,26 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") { hiddenOn = dateKey(); return; }
   lastTouch = Date.now();
   if (hiddenOn !== dateKey()) restart();
+  else if (localStorage.getItem(SAVE_NAME) !== lastSaved) reloadFromStorage();
   updateAwake();
   drawTimer();
 });
 
 // If the app is open twice, keep both copies showing the same data.
 window.addEventListener("storage", (event) => {
-  if (event.key === SAVE_NAME) { data = loadData(); current = openWorkout(view.date, view.day); closeSheet(); draw(); }
+  if (event.key === SAVE_NAME) reloadFromStorage();
 });
+function reloadFromStorage() {
+  data = loadData();
+  current = openWorkout(view.date, view.day);
+  closeSheet();
+  draw();
+}
+
+// If the app stays open past midnight, move on to the new day.
+setInterval(() => {
+  if (view.live && current.date !== dateKey() && !$("#sheet").open && pickStart().date !== current.date) restart();
+}, 60000);
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 

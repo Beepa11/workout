@@ -310,7 +310,7 @@ function drawTimer() {
   }
   if (mode === "running") {
     box.querySelector("b").textContent = clock(left);
-    box.querySelector(".drain").style.transform = `scaleX(${Math.min(1, left / timer.total)})`;
+    box.querySelector(".drain").style.width = Math.round(Math.min(1, left / timer.total) * box.clientWidth) + "px";
   }
 }
 setInterval(drawTimer, 250);
@@ -660,7 +660,7 @@ function drawExercise(name) {
 
 function drawChart(points, metric) {
   const box = $("#chart");
-  const W = box.clientWidth, H = 210, left = 40, right = 40, top = 16, bottom = 28;
+  const W = box.clientWidth, H = 106, left = 20, right = 20, top = 6, bottom = 15;
   const values = points.map((p) => p.value);
   // Pick round numbers for the scale on the left.
   const spread = Math.max(...values) - Math.min(...values) || Math.max(4, values[0] * 0.2);
@@ -668,33 +668,40 @@ function drawChart(points, metric) {
   const min = Math.max(0, Math.floor((Math.min(...values) - step / 2) / step) * step);
   const max = Math.ceil((Math.max(...values) + step / 2) / step) * step;
   const t = points.map((p) => toDate(p.date).getTime());
-  const x = (i) => (t.at(-1) === t[0] ? left + (points.length === 1 ? 0.5 : i / (points.length - 1)) * (W - left - right)
+  const x = (i) => Math.round(t.at(-1) === t[0] ? left + (points.length === 1 ? 0.5 : i / (points.length - 1)) * (W - left - right)
     : left + ((t[i] - t[0]) / (t.at(-1) - t[0])) * (W - left - right));
-  const y = (v) => top + (1 - (v - min) / (max - min)) * (H - top - bottom);
+  const y = (v) => Math.round(top + (1 - (v - min) / (max - min)) * (H - top - bottom));
+  const dot = (cx, cy, size, name) => `<rect class="${name}" x="${cx - (size - 1) / 2}" y="${cy - (size - 1) / 2}" width="${size}" height="${size}"/>`;
   const short = (key) => toDate(key).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
   let grid = "";
   for (let v = min; v <= max; v += step) {
-    grid += `<line class="grid" x1="${left}" x2="${W - right}" y1="${y(v)}" y2="${y(v)}"/><text x="${left - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+    grid += `<rect class="grid" x="${left}" y="${y(v)}" width="${W - left - right}" height="1"/><text x="${left - 3}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  }
+  // Draw the line one pixel at a time, so it matches the rest of the art.
+  let line = "";
+  for (let i = 1; i < points.length; i++) {
+    const [x1, y1, x2, y2] = [x(i - 1), y(values[i - 1]), x(i), y(values[i])];
+    const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1), 1);
+    for (let n = 0; n <= steps; n++) line += dot(Math.round(x1 + ((x2 - x1) * n) / steps), Math.round(y1 + ((y2 - y1) * n) / steps), 1, "line");
   }
   const crowded = points.length > 25;
   box.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="${esc(metric.label)} over ${plural(points.length, "session")}. The list below has every number.">
     ${grid}
-    <line class="cursor" y1="${top}" y2="${H - bottom}"/>
-    <path class="line" d="${points.map((p, i) => (i ? "L" : "M") + x(i) + " " + y(p.value)).join("")}"/>
-    ${crowded ? "" : points.map((p, i) => `<circle cx="${x(i)}" cy="${y(p.value)}" r="4"/>`).join("")}
-    <circle class="pick" r="6"/>
-    <text class="end" x="${x(points.length - 1) + 10}" y="${y(values.at(-1)) + 5}">${values.at(-1)}</text>
-    <text x="${x(0)}" y="${H - 6}" text-anchor="${points.length > 1 ? "start" : "middle"}">${short(points[0].date)}</text>
-    ${points.length > 1 && t[0] !== t.at(-1) ? `<text x="${x(points.length - 1)}" y="${H - 6}" text-anchor="end">${short(points.at(-1).date)}</text>` : ""}
+    <rect class="grid cursor" y="${top}" width="1" height="${H - top - bottom}"/>
+    ${line}
+    ${crowded ? "" : points.map((p, i) => dot(x(i), y(p.value), 3, "line")).join("")}
+    <rect class="line pick" width="5" height="5"/>
+    <text class="end" x="${x(points.length - 1) + 4}" y="${y(values.at(-1)) + 4}">${values.at(-1)}</text>
+    <text x="${x(0)}" y="${H - 3}" text-anchor="${points.length > 1 ? "start" : "middle"}">${short(points[0].date)}</text>
+    ${points.length > 1 && t[0] !== t.at(-1) ? `<text x="${x(points.length - 1)}" y="${H - 3}" text-anchor="end">${short(points.at(-1).date)}</text>` : ""}
   </svg>`;
 
   const pick = (i) => {
     $(".readout").innerHTML = `<b>${points[i].value} ${metric.unit}</b> ${niceDate(points[i].date)}`;
-    box.querySelector(".pick").setAttribute("cx", x(i));
-    box.querySelector(".pick").setAttribute("cy", y(points[i].value));
-    box.querySelector(".cursor").setAttribute("x1", x(i));
-    box.querySelector(".cursor").setAttribute("x2", x(i));
+    box.querySelector(".pick").setAttribute("x", x(i) - 2);
+    box.querySelector(".pick").setAttribute("y", y(points[i].value) - 2);
+    box.querySelector(".cursor").setAttribute("x", x(i));
   };
   const nearest = (event) => {
     const at = event.clientX - box.getBoundingClientRect().left;

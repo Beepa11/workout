@@ -9,6 +9,7 @@ const FILES = [
   "style.css",
   "plan.js",
   "exercises.js",
+  "pixels.js",
   "app.js",
   "art/aseprite-font.woff2",
   "art/dark-button.png",

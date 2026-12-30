@@ -44,6 +44,8 @@ Your workouts are stored only on your phone. They are never uploaded to GitHub.
 | `plan.js` | Your weekly plan |
 | `exercises.js` | The exercise list |
 | `style.css` | Colors and sizes |
+| `pixels.js` | Keeps every pixel the same size |
+| `art/` | Buttons, windows and the font (see `CREDITS.md`) |
 | `app.js` | How everything works |
 | `index.html` | The empty page the app draws into |
 | `sw.js` | Makes it work offline |

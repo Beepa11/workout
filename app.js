@@ -26,11 +26,11 @@ function dateKey(d = new Date()) {
 }
 const toDate = (key) => new Date(key + "T12:00:00");
 const weekdayOf = (key) => DAY_KEYS[toDate(key).getDay()];
-function niceDate(key) {
-  const options = { weekday: "short", month: "short", day: "numeric" };
-  if (key.slice(0, 4) !== dateKey().slice(0, 4)) options.year = "numeric";
-  return toDate(key).toLocaleDateString("en-US", options);
-}
+// Making a date formatter is slow, so make each one once.
+const shortDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const dayDate = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric" });
+const yearDate = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+const niceDate = (key) => (key.slice(0, 4) === dateKey().slice(0, 4) ? dayDate : yearDate).format(toDate(key));
 const clock = (seconds) => Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
 const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
 
@@ -45,24 +45,34 @@ function toNumber(value, max) {
 // Everything lives in this phone's browser storage under one name.
 
 const SAVE_NAME = "workout-logger";
-const emptyData = () => ({ version: 2, workouts: {}, plan: {}, titles: {}, inOrder: false, custom: [], notes: {}, steps: {}, theme: "light", rest: 90, lastExport: null, remindAfter: null });
+// Every look the app has. To add one: add a line here (bar is the color of the
+// phone's top bar), and give it colors and pictures at the top of style.css.
+const THEMES = {
+  light: { name: "Light", bar: "#655561" },
+  dark: { name: "Dark", bar: "#202125" },
+};
+
+const emptyData = () => ({ version: 2, workouts: {}, plan: {}, titles: {}, inOrder: false, custom: [], notes: {}, steps: {}, theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
+let sessionIndex = null; // see sessionsOf
 let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
 let data = loadData();
 
 function loadData() {
   const saved = localStorage.getItem(SAVE_NAME);
   lastSaved = saved;
+  sessionIndex = null;
   if (!saved) return emptyData();
   try {
     return cleanData(JSON.parse(saved));
   } catch (error) {
     // Never throw away data we could not read. Keep it under another name.
-    localStorage.setItem(SAVE_NAME + "-unreadable", saved);
+    try { localStorage.setItem(SAVE_NAME + "-unreadable", saved); } catch (full) { /* no room for a second copy */ }
     return emptyData();
   }
 }
 
 function save() {
+  sessionIndex = null;
   try {
     const text = JSON.stringify(data);
     localStorage.setItem(SAVE_NAME, text);
@@ -74,11 +84,11 @@ function save() {
   }
 }
 
-// Turns a ready-made split from plan.js into the form the app saves.
-function splitToPlan(split) {
+// The original plan from plan.js, in the form the app saves.
+function oldPlan() {
   const plan = {}, titles = {};
   for (const day of WEEK) {
-    const from = split && split.days[day];
+    const from = OLD_PLAN[day];
     plan[day] = from ? from.list.map(([name, sets, lo, hi, rest]) => ({ name, sets, lo, hi, rest })) : [];
     if (from) titles[day] = from.title;
   }
@@ -91,8 +101,8 @@ function cleanData(raw) {
     throw new Error("Not a workout backup");
   }
   const clean = emptyData();
-  // Before version 2 everyone had the first split unless they changed a day. Keep it for them.
-  const old = (raw.version || 1) < 2 ? splitToPlan(SPLITS[0]) : null;
+  // Before version 2 everyone had the original plan unless they changed a day. Keep it for them.
+  const old = (raw.version || 1) < 2 ? oldPlan() : null;
   if (old) Object.assign(clean, old);
   const title = (x) => (typeof x === "string" ? x.trim().slice(0, 30) : "");
   const list = (x) => (Array.isArray(x) ? x : []);
@@ -138,7 +148,8 @@ function cleanData(raw) {
   for (const [name, step] of Object.entries(raw.steps || {})) {
     if (WEIGHT_STEPS.includes(step)) clean.steps[name.slice(0, 80)] = step;
   }
-  clean.theme = raw.theme === "dark" ? "dark" : "light";
+  clean.theme = Object.hasOwn(THEMES, raw.theme) ? raw.theme : "light";
+  clean.beep = Boolean(raw.beep);
   clean.rest = toNumber(raw.rest, 900) ?? 90;
   clean.lastExport = time(raw.lastExport);
   clean.remindAfter = time(raw.remindAfter);
@@ -166,6 +177,8 @@ const isSimple = (e) => e.kind === "cardio" || isStretch(e);
 
 // Your split: a list of exercises and a name for each day of the week. Starts empty.
 const planFor = (day) => data.plan[day] || [];
+// "Monday: Push", or just "Monday" for a day without a name.
+const dayLabel = (day) => dayName(day) + (data.titles[day] ? ": " + data.titles[day] : planFor(day).length ? "" : ": Rest day");
 const titleOf = (day) => data.titles[day] || (planFor(day).length ? "Workout" : "Rest day");
 const plannedDays = () => WEEK.filter((day) => planFor(day).length);
 const hasPlan = () => plannedDays().length > 0;
@@ -237,14 +250,22 @@ function saveWorkout() {
 }
 
 // Every past session of one exercise, oldest first. Only checked sets count.
+// Looking through years of workouts takes time, so the answers are kept until the next save.
 function sessionsOf(name) {
-  const found = [];
-  for (const w of Object.values(data.workouts)) {
-    const items = w.items.filter((i) => i.name === name);
-    const sets = items.flatMap((i) => i.sets.filter((s) => s.done));
-    if (sets.length) found.push({ date: w.date, day: w.day, updated: w.updated, sets, items });
+  if (!sessionIndex) {
+    sessionIndex = new Map();
+    const all = Object.values(data.workouts).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.updated - b.updated));
+    for (const w of all) {
+      for (const name of new Set(w.items.map((i) => i.name))) {
+        const items = w.items.filter((i) => i.name === name);
+        const sets = items.flatMap((i) => i.sets.filter((s) => s.done));
+        if (!sets.length) continue;
+        if (!sessionIndex.has(name)) sessionIndex.set(name, []);
+        sessionIndex.get(name).push({ date: w.date, day: w.day, updated: w.updated, sets, items });
+      }
+    }
   }
-  return found.sort((a, b) => a.date.localeCompare(b.date) || a.updated - b.updated);
+  return sessionIndex.get(name) || [];
 }
 
 // The most recent session before the workout on the given date.
@@ -298,6 +319,48 @@ function harderText(name, when) {
   return `Add ${stepOf(name)} lb ${when}.`;
 }
 
+// Did this set beat everything before it? Same weight with more reps counts too.
+function isBest(e, set, before) {
+  if (!set.done || !set.r || isSimple(e) || !before.length) return false;
+  if ((e.kind === "weight" || e.kind === "assist") && set.w === null) return false;
+  const load = (s) => (e.kind === "assist" ? -1 : 1) * (s.w ?? 0);
+  return !before.some((s) => s.r && load(s) >= load(set) && s.r >= set.r) &&
+    (load(set) > Math.max(...before.map(load)) || before.some((s) => load(s) === load(set)));
+}
+// Every set of this exercise done before set number "s" of this workout.
+function setsBefore(item, s) {
+  const old = sessionsOf(item.name).filter((x) => x.date < current.date).flatMap((x) => x.sets);
+  return old.length ? [...old, ...item.sets.slice(0, s).filter((x) => x.done)] : [];
+}
+function bestsIn(item) {
+  const e = info(item.name);
+  return item.sets.filter((set, s) => set.done && isBest(e, set, setsBefore(item, s)));
+}
+
+// Three sessions in a row at the same weight, with no extra reps?
+function stuckText(name) {
+  const e = info(name);
+  if (e.kind !== "weight" || e.gear === "Band") return "";
+  const last3 = sessionsOf(name).filter((s) => s.date < current.date).slice(-3);
+  if (last3.length < 3) return "";
+  const top = last3.map((s) => Math.max(...s.sets.map((x) => x.w ?? 0)));
+  const reps = last3.map((s) => s.sets.reduce((sum, x) => sum + (x.r ?? 0), 0));
+  if (!top[0] || top.some((w) => w !== top[0]) || reps[1] > reps[0] || reps[2] > reps[0]) return "";
+  const step = stepOf(name);
+  const lighter = Math.round((top[0] * 0.9) / step) * step;
+  return lighter > 0 && lighter < top[0] ? `Same numbers 3 times in a row. Try ${lighter} lb for a week, then build back up.` : "";
+}
+
+// Which plates go on each side of a 45 lb bar. Empty when it isn't a plain barbell lift.
+function platesText(e, w) {
+  if (e.gear !== "Barbell" || /landmine|t-bar|meadows/i.test(e.name) || !w || w < 45) return "";
+  if (w === 45) return "Just the 45 lb bar";
+  let left = (w - 45) / 2;
+  const plates = [];
+  for (const plate of [45, 35, 25, 10, 5, 2.5, 1.25]) while (left >= plate) { plates.push(plate); left -= plate; }
+  return left ? "" : `Each side: ${plates.join(" + ")}`;
+}
+
 const repWord = (e) => ({ time: "sec", cardio: "min" })[e.kind] || "reps";
 
 // "135 lb × 5"
@@ -342,8 +405,30 @@ function setTimer(value) {
   drawTimer();
 }
 
+// Two short game-like beeps. The phone only allows sound after a tap, so the
+// sound is set up when you check a set.
+let sound = null;
+function readySound() {
+  if (!data.beep || !window.AudioContext) return;
+  sound = sound || new AudioContext();
+  sound.resume().catch(() => {});
+}
+function beep() {
+  if (!data.beep || !sound) return;
+  [0, 0.2].forEach((wait, n) => {
+    const note = sound.createOscillator(), volume = sound.createGain();
+    note.type = "square";
+    note.frequency.value = n ? 988 : 659;
+    volume.gain.value = 0.15;
+    note.connect(volume).connect(sound.destination);
+    note.start(sound.currentTime + wait);
+    note.stop(sound.currentTime + wait + 0.15);
+  });
+}
+
 // "set" remembers which set started the timer, so unchecking it can stop the timer.
 function startRest(seconds, set) {
+  readySound();
   if (seconds > 0) setTimer({ end: Date.now() + seconds * 1000, total: seconds, rang: false, set });
 }
 
@@ -356,6 +441,7 @@ function drawTimer() {
   if (left <= 0 && !timer.rang && document.visibilityState === "visible") {
     timer.rang = true;
     if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 700]);
+    beep();
   }
   const mode = left > 0 ? "running" : "over";
   if (box.hidden || box.dataset.mode !== mode) {
@@ -419,32 +505,29 @@ function drawWorkout() {
   const strip = data.inOrder && hasPlan() ? plannedDays() : WEEK;
   const days = strip.map((day) => `
     <button class="day ${day === current.day ? "on" : ""}" data-do="day" data-day="${day}"
-      aria-pressed="${day === current.day}" aria-label="${dayName(day)}${day === next ? ", today" : ""}">
+      aria-pressed="${day === current.day}" ${day === next ? `aria-current="date"` : ""}>
       ${data.inOrder && hasPlan() ? plannedDays().indexOf(day) + 1 : DAY_NAMES[day].slice(0, 3)}${day === next ? "<i></i>" : ""}
     </button>`).join("");
 
   $("#screen").innerHTML = `
     ${isPast
-      ? `<div class="note"><p>You're editing <b>${niceDate(current.date)}</b>. Every change saves to that day.</p>
-         <div class="row"><button class="main" data-do="today">Back to today</button>
-         ${isSaved() ? `<button data-do="change-date">Change date</button>` : ""}</div></div>`
+      ? `<a class="back" href="#workout" data-do="today">‹ Today</a>`
       : `<div class="days">${days}</div>`}
     <header class="top">
-      <div><h1>${dayName(current.day)}</h1><p>${esc(isPast ? current.title : titleOf(current.day))}</p></div>
-      ${sets.length ? `<p class="count"><b>${done}</b> of ${sets.length}<br>sets done</p>` : ""}
+      <div><h1>${isPast ? niceDate(current.date) : dayName(current.day)}</h1><p>${esc(isPast ? current.title || dayName(current.day) : titleOf(current.day))}</p></div>
+      ${sets.length ? `<p class="count">${done}/${sets.length} sets</p>` : ""}
+      ${isPast || hasPlan() || isSaved() ? `<button class="icon" data-do="day-menu" aria-label="Options for this workout">•••</button>` : ""}
     </header>
     ${isPast ? "" : installNote() + backupNote()}
     ${current.items.length ? current.items.map((_, i) => cardHtml(i)).join("")
       : hasPlan() || isPast ? `<div class="empty"><h2>Nothing planned</h2><p>Rest up, pick another day above, or add an exercise.</p></div>`
-      : `<div class="empty"><h2>No split yet</h2><p>Pick a ready-made one, build your own, or just add exercises as you go.</p>
-         <button class="main wide" data-do="splits">Ready-made splits</button><a class="button wide" href="#plan">Build my own</a></div>`}
+      : `<div class="empty"><h2>No split yet</h2><p>Plan your week once and each day fills itself in. Or just add exercises as you go.</p>
+         <a class="button main wide" href="#plan">Build my split</a></div>`}
     ${workoutFinished() ? finishedHtml() : ""}
     <button class="wide" data-do="add">Add exercises</button>
-    ${!isPast && hasPlan() ? `<a class="button wide" href="#plan/${current.day}">Edit my split</a>` : ""}
     ${!isPast && current.items.length && changedFromPlan()
-      ? `<div class="note"><p>You changed this workout. The changes are only for today unless you keep them.</p>
-         <button data-do="keep-plan">${data.inOrder ? "Always use this for" : "Use this every"} ${dayName(current.day)}</button></div>` : ""}
-    ${isSaved() ? `<button class="wide danger" data-do="delete-workout">${isPast ? "Delete this workout" : "Start today over"}</button>` : ""}`;
+      ? `<div class="note"><p>You changed this workout, just for today.</p>
+         <button data-do="keep-plan">${data.inOrder ? "Always use this for" : "Use this every"} ${dayName(current.day)}</button></div>` : ""}`;
   updateAwake();
 }
 
@@ -453,9 +536,41 @@ const isSaved = () => Boolean(data.workouts[current.date + "_" + current.day]);
 
 function finishedHtml() {
   const ups = current.items.filter((i) => progress(i) === "up");
-  return `<div class="note good"><h2>Workout complete</h2>
+  const bests = current.items.flatMap((i) => { const e = info(i.name); const b = bestsIn(i); return b.length ? [{ name: i.name, text: setText(e, bestSet(e, b)) }] : []; });
+  return `<div class="note good"><h2>Workout complete</h2><p>${plural(current.items.flatMap((i) => i.sets).length, "set")}, all saved.</p>
+    ${bests.length ? `<p>New best:</p><ul>${bests.map((b) => `<li><b>${esc(b.name)}</b>. ${b.text}</li>`).join("")}</ul>` : ""}
     ${ups.length ? `<p>Ready to go up next time:</p><ul>${ups.map((i) => `<li><b>${esc(i.name)}</b>. ${harderText(i.name, "next time")}</li>`).join("")}</ul>`
-      : "<p>Every set is saved. Aim for one more rep next time.</p>"}</div>`;
+      : ""}</div>`;
+}
+
+// Only one exercise is open at a time: the one you tapped, or the next one to do.
+function isOpen(i) {
+  if (view.focus !== undefined) return view.focus === i;
+  return i === current.items.findIndex((item) => !isFinished(item));
+}
+const isFinished = (item) => item.sets.length > 0 && item.sets.every((s) => s.done);
+
+// A closed exercise is one line: what you did today, or last time, or the plan.
+function closedCardHtml(i) {
+  const item = current.items[i];
+  const e = info(item.name);
+  const done = item.sets.filter((s) => s.done);
+  const last = lastSession(item.name, current.date, current.day);
+  const text = done.length ? shortSets(e, done) : last ? `Last: ${shortSets(e, last.sets)}` : targetText(item);
+  return `<button class="closed ${isFinished(item) ? "finished" : ""}" data-card="${i}" data-do="focus" data-i="${i}" aria-expanded="false">
+    <span><b>${esc(item.name)}</b><small>${text}</small></span>
+    ${done.length && !isFinished(item) ? `<span>${done.length}/${item.sets.length}</span>` : ""}</button>`;
+}
+
+// "135 lb × 5, 5, 4". Falls back to the best set when the weights are different.
+function shortSets(e, sets) {
+  const same = sets.every((s) => s.w === sets[0].w);
+  if (!same) return `${setText(e, bestSet(e, sets))} best of ${sets.length}`;
+  const first = setText(e, sets[0]);
+  if (sets.length === 1 || e.kind === "cardio") return first;
+  const all = sets.map((s) => s.r ?? "–").join(", ");
+  if (sets[0].w && first.includes("×")) return first.replace(/× .*/, `× ${all}`) + (e.kind === "time" ? " sec" : "");
+  return `${all} ${repWord(e)}`;
 }
 
 // The set that shows its buttons: the one you tapped, or the next one to do.
@@ -465,52 +580,53 @@ function openSet(item, i) {
 }
 
 function cardHtml(i) {
+  if (!isOpen(i)) return closedCardHtml(i);
   const item = current.items[i];
   const e = info(item.name);
   const last = lastSession(item.name, current.date, current.day);
-  const allDone = item.sets.length > 0 && item.sets.every((s) => s.done);
 
   let tip = "";
   const now = progress(item);
   if (now === "up") tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "next time")}</p></div>`;
-  else if (now === "ask") tip = `<div class="tip"><p>You hit the top reps on every set. Tap a set and fill in reps left to see if it's time to go up.</p></div>`;
+  else if (now === "ask") tip = `<div class="tip"><p>You hit the top reps on every set. Fill in reps left to see if it's time to go up.</p></div>`;
   else if (last && !item.bumped && !weightChanged(item, last) && !item.sets.some((s) => s.done) && last.items.every((x) => progress(x) === "up")) {
     const canApply = (e.kind === "weight" || e.kind === "assist") && last.sets.some((s) => s.w !== null);
     tip = `<div class="tip"><p><b>Time to go up.</b> ${harderText(item.name, "today")}</p>
       ${canApply ? `<button data-do="bump" data-i="${i}">${e.kind === "assist" ? "−" : "+"}${stepOf(item.name)} lb</button>` : ""}</div>`;
+  } else if (last && !item.sets.some((s) => s.done) && stuckText(item.name)) {
+    tip = `<div class="tip"><p>${stuckText(item.name)}</p></div>`;
   }
 
-  return `<section class="card ${allDone ? "finished" : ""}" data-card="${i}">
+  const bests = bestsIn(item);
+  return `<section class="card ${isFinished(item) ? "finished" : ""}" data-card="${i}">
     <div class="cardtop">
-      <div><h2>${esc(item.name)}</h2><p>${targetText(item)}</p></div>
+      <button class="cardname" data-do="focus" data-i="${i}" aria-expanded="true"><h2>${esc(item.name)}</h2><p>${targetText(item)}</p></button>
       <button class="icon" data-do="menu" data-i="${i}" aria-label="Options for ${esc(item.name)}">•••</button>
     </div>
-    ${data.notes[item.name] ? `<button class="mynote" data-do="note" data-i="${i}" aria-label="Edit note">${esc(data.notes[item.name])}</button>` : ""}
+    ${data.notes[item.name] ? `<button class="mynote" data-do="note" data-i="${i}">${esc(data.notes[item.name])}</button>` : ""}
     ${tip}
-    ${item.sets.map((_, s) => setHtml(i, s, e, last)).join("")}
+    ${item.sets.map((set, s) => setHtml(i, s, e, last, bests.includes(set))).join("")}
     <div class="setcount">
       <button data-do="del-set" data-i="${i}" ${item.sets.length < 2 ? "disabled" : ""}>Remove set</button>
       <button data-do="add-set" data-i="${i}">Add set</button>
-      ${data.notes[item.name] ? "" : `<button data-do="note" data-i="${i}">Add note</button>`}
     </div>
   </section>`;
 }
 
-function setHtml(i, s, e, last) {
+function setHtml(i, s, e, last, best) {
   const item = current.items[i];
   const set = item.sets[s];
   const before = lastSet(last, s);
-  const lastText = before ? `Last: ${setText(e, before)}${leftText(before)}` : "First time";
+  const lastText = before ? `Last: ${setText(e, before)}${leftText(before)}` : "";
   const at = `data-i="${i}" data-s="${s}"`;
   const label = e.kind === "cardio" ? "Time" : "Set " + (s + 1);
 
   if (openSet(item, i) !== s) {
-    const missing = set.done && set.rir === null && !isSimple(e);
     return `<div class="set ${set.done ? "done" : ""}">
       <button class="summary" data-do="open" ${at} aria-label="Edit ${label}">
         <span class="n">${label}</span>
         <span><b data-sum="${s}">${setText(e, set)}${set.done ? leftText(set) : ""}</b>
-        <small>${missing ? "<em>Add reps left</em> · " : ""}${lastText}</small></span>
+        <small>${[best ? "<strong>New best</strong>" : "", lastText].filter(Boolean).join(" · ")}</small></span>
       </button>
       <button class="check" data-do="done" ${at} role="checkbox" aria-checked="${set.done}" aria-label="${label} done">${set.done ? "✓" : ""}</button>
     </div>`;
@@ -530,6 +646,7 @@ function setHtml(i, s, e, last) {
       ${isSimple(e) ? "" : stepper("w", weightName, set.w, "decimal")}
       ${stepper("r", { time: "seconds", cardio: "minutes" }[e.kind] || "reps", set.r, "numeric")}
     </div>
+    ${e.gear === "Barbell" && !isSimple(e) ? `<p class="plates">${platesText(e, set.w)}</p>` : ""}
     <div class="finish">
       ${isSimple(e) ? "" : `<div class="rir" role="group" aria-label="Reps left in the tank"><span>${e.kind === "time" ? "Effort left (0 = none)" : "Reps left in the tank"}</span>
         ${[0, 1, 2, 3].map((n) => `<button data-do="rir" data-n="${n}" ${at} aria-pressed="${set.rir === n}">${n === 3 ? "3+" : n}</button>`).join("")}</div>`}
@@ -566,6 +683,8 @@ function changeNumber(i, s, field, value) {
   });
   const box = card.querySelector(`input[data-f="${field}"][data-s="${s}"]`);
   if (box && box !== document.activeElement) box.value = value ?? "";
+  const plates = card.querySelector(".plates");
+  if (plates && field === "w") plates.textContent = platesText(e, value);
   // You changed the weight yourself, so take away the "+5 lb" button.
   const bump = card.querySelector('[data-do="bump"]');
   if (bump && field === "w") bump.closest(".tip").remove();
@@ -590,6 +709,9 @@ function toggleDone(i, s) {
   const live = current.date === dateKey() || current.date === lateNightDate();
   set.done = !set.done;
   delete view.open[i];
+  // Finished this exercise? Move on to the next one that isn't.
+  const next = [...current.items.keys()].map((n) => (i + n) % current.items.length).find((n) => !isFinished(current.items[n]));
+  view.focus = set.done && isFinished(item) && live ? next : i;
   saveWorkout();
   if (set.done) {
     if (workoutFinished()) setTimer(null);
@@ -599,6 +721,7 @@ function toggleDone(i, s) {
     setTimer(null); // checked by accident
   }
   drawWorkout();
+  if (view.focus !== i && view.focus !== undefined) $(`[data-card="${view.focus}"]`).scrollIntoView({ block: "nearest" });
 }
 
 function showWorkout(date, day) {
@@ -617,6 +740,7 @@ function changeWithUndo(message, change) {
   toast(message, () => {
     current = before;
     view = { ...view, date: before.date, day: before.day, open: {} };
+    delete view.focus;
     saveWorkout();
     // It was untouched before, so don't leave an empty workout in the history.
     if (!wasSaved) { delete data.workouts[before.date + "_" + before.day]; save(); }
@@ -632,6 +756,7 @@ function swapExercise(i, name) {
   const fresh = newItem(slot, current.date, current.day);
   changeWithUndo(`Swapped to ${name}`, () => {
     // Sets you already did stay in your history under the old exercise.
+    view.focus = doneSets.length ? i + 1 : i;
     if (doneSets.length) current.items.splice(i, 1, { ...old, sets: doneSets }, fresh);
     else current.items.splice(i, 1, fresh);
   });
@@ -640,6 +765,7 @@ function swapExercise(i, name) {
 // ---------------------------------------------------------------- 7 HISTORY
 
 let historyTab = "exercises";
+let workoutsShown = 30; // older ones appear when you tap "Show older"
 
 function drawHistoryList() {
   const tabs = [["exercises", "Exercises"], ["workouts", "Workouts"]].map(([id, label]) =>
@@ -650,8 +776,8 @@ function drawHistoryList() {
 }
 
 function exerciseListHtml() {
-  const names = [...new Set(Object.values(data.workouts).flatMap((w) => w.items.map((i) => i.name)))];
-  const rows = names.map((name) => ({ name, sessions: sessionsOf(name) })).filter((x) => x.sessions.length)
+  sessionsOf(""); // fills the index
+  const rows = [...sessionIndex].map(([name, sessions]) => ({ name, sessions }))
     .sort((a, b) => b.sessions.at(-1).date.localeCompare(a.sessions.at(-1).date) || a.name.localeCompare(b.name));
   if (!rows.length) {
     return `<div class="empty"><h2>No history yet</h2><p>Check off a set and the exercise shows up here with its graph.</p><a class="button" href="#workout">Go to workout</a></div>`;
@@ -664,15 +790,38 @@ function exerciseListHtml() {
   }).join("")}</div>`;
 }
 
+// A month at a glance. Days you trained are filled in, and you can tap them.
+let monthBack = 0; // 0 is this month, 1 is last month
+function calendarHtml() {
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth() - monthBack, 1, 12);
+  const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  const blanks = (first.getDay() + 6) % 7; // weeks start on Monday, like the plan
+  const trained = {};
+  for (const w of workoutsDone()) trained[w.date] = w.day;
+  const cells = Array.from({ length: days }, (_, n) => {
+    const key = dateKey(new Date(first.getFullYear(), first.getMonth(), n + 1, 12));
+    return trained[key]
+      ? `<button data-do="open-past" data-date="${key}" data-day="${trained[key]}" aria-label="${n + 1}, open workout">${n + 1}</button>`
+      : `<span ${key === dateKey() ? `class="now"` : ""}>${n + 1}</span>`;
+  });
+  return `<section class="card month"><div class="line">
+      <button class="icon" data-do="month" data-by="1" aria-label="Month before">&lt;</button>
+      <h2>${first.toLocaleDateString("en-US", { month: "long", year: "numeric" })}</h2>
+      <button class="icon" data-do="month" data-by="-1" aria-label="Month after" ${monthBack ? "" : "disabled"}>&gt;</button></div>
+    <div class="grid7">${"MTWTFSS".split("").map((d) => `<small>${d}</small>`).join("")}${"<i></i>".repeat(blanks)}${cells.join("")}</div></section>`;
+}
+
 function workoutListHtml() {
   const all = Object.values(data.workouts).sort((a, b) => b.date.localeCompare(a.date) || b.updated - a.updated);
-  return `<p class="hint">Tap a workout to fix it, move it to another date, or delete it.</p>
-    <button class="wide" data-do="add-past">Add a missed workout</button>
-    <div class="list">${all.map((w) => {
+  return `${calendarHtml()}
+    <button class="wide" data-do="add-past">Log a past workout</button>
+    <div class="list">${all.slice(0, workoutsShown).map((w) => {
       const sets = w.items.flatMap((i) => i.sets);
       return `<button data-do="open-past" data-date="${w.date}" data-day="${w.day}"><b>${niceDate(w.date)}</b>
-        <small>${esc(w.title || dayName(w.day) + " workout")} · ${sets.filter((x) => x.done).length} of ${plural(sets.length, "set")} done</small></button>`;
-    }).join("")}</div>`;
+        <small>${esc(w.title || dayName(w.day) + " workout")} · ${sets.every((x) => x.done) ? plural(sets.length, "set") : `${sets.filter((x) => x.done).length} of ${plural(sets.length, "set")}`}</small></button>`;
+    }).join("")}
+    ${all.length > workoutsShown ? `<button data-do="older">Show older (${all.length - workoutsShown} left)</button>` : ""}</div>`;
 }
 
 // Heaviest set. Ties go to the one with more reps.
@@ -686,11 +835,11 @@ function metricsFor(e, sessions) {
     const values = sets.map(fn).filter((v) => v !== null);
     return values.length ? Math.max(...values) : null;
   };
-  const weight = { id: "weight", label: "Top weight", unit: "lb", note: "Your heaviest set each session.", get: best((s) => s.w) };
-  const reps = { id: "reps", label: { time: "Longest set", cardio: "Minutes" }[e.kind] || "Most reps", unit: repWord(e), note: "Your best set each session.", get: best((s) => s.r) };
+  const weight = { id: "weight", label: "Top weight", unit: "lb", note: "", get: best((s) => s.w) };
+  const reps = { id: "reps", label: { time: "Longest set", cardio: "Minutes" }[e.kind] || "Most reps", unit: repWord(e), note: "", get: best((s) => s.r) };
   const strength = {
-    id: "strength", label: "Strength", unit: "lb",
-    note: "Estimated most you could lift once. It climbs when you add reps, even if the weight stays the same.",
+    id: "strength", label: "Est. 1RM", unit: "lb",
+    note: "The most you could likely lift once.",
     get: best((s) => (s.w && s.r ? Math.round(s.w * (s.r === 1 ? 1 : 1 + s.r / 30)) : null)),
   };
   if (e.kind === "weight") return [weight, strength];
@@ -702,6 +851,7 @@ function metricsFor(e, sessions) {
 }
 
 let metricId = null;
+let sessionsShown = 20;
 
 function drawExercise(name) {
   const e = info(name);
@@ -710,21 +860,24 @@ function drawExercise(name) {
   const metric = metrics.find((m) => m.id === metricId) || metrics[0];
   const points = sessions.map((s) => ({ date: s.date, value: metric.get(s.sets) })).filter((p) => p.value !== null);
   const last = sessions.at(-1);
+  const top = isSimple(e) ? null : bestSet(e, sessions.flatMap((s) => s.sets).filter((s) => s.r && (s.w !== null || e.kind === "body" || e.kind === "time")));
+  const best = top && { set: top, date: sessions.find((s) => s.sets.includes(top)).date };
   const goUp = last && last.items.every((i) => progress(i) === "up");
 
   $("#screen").innerHTML = `<a class="back" href="#history">‹ All exercises</a>
     <header class="top"><h1>${esc(name)}</h1></header>
+    ${best ? `<div class="note"><p>Best set: <b>${setText(e, best.set)}</b><br>${niceDate(best.date)}</p></div>` : ""}
     ${goUp ? `<div class="tip"><p><b>Time to go up.</b> ${harderText(name, "next time")}</p></div>` : ""}
     ${points.length ? `<section class="chartbox">
       ${metrics.length > 1 ? `<div class="choice">${metrics.map((m) => `<button data-do="metric" data-id="${m.id}" aria-pressed="${m === metric}">${m.label}</button>`).join("")}</div>` : `<h2>${metric.label}</h2>`}
       <p class="readout" aria-live="polite"></p>
       <div id="chart"></div>
-      <p class="hint">${metric.note}</p>
+      ${metric.note ? `<p class="hint">${metric.note}</p>` : ""}
     </section>` : ""}
     <h2 class="listhead">Sessions</h2>
-    <div class="list">${sessions.length ? [...sessions].reverse().map((s) => `
-      <button data-do="open-past" data-date="${s.date}" data-day="${s.day}" aria-label="Open ${niceDate(s.date)}"><b>${niceDate(s.date)}</b>
-      ${s.sets.map((x) => `<span>${setText(e, x)}${leftText(x)}</span>`).join("")}</button>`).join("") : "<p>No sessions yet.</p>"}</div>`;
+    <div class="list">${sessions.length ? [...sessions].reverse().slice(0, sessionsShown).map((s) => `
+      <button data-do="open-past" data-date="${s.date}" data-day="${s.day}" ><b>${niceDate(s.date)}</b>
+      ${s.sets.map((x) => `<span>${setText(e, x)}${leftText(x)}</span>`).join("")}</button>`).join("") + (sessions.length > sessionsShown ? `<button data-do="more-sessions">Show older (${sessions.length - sessionsShown} left)</button>` : "") : "<p>No sessions yet.</p>"}</div>`;
   if (points.length) drawChart(points, metric);
 }
 
@@ -742,7 +895,7 @@ function drawChart(points, metric) {
     : left + ((t[i] - t[0]) / (t.at(-1) - t[0])) * (W - left - right));
   const y = (v) => Math.round(top + (1 - (v - min) / (max - min)) * (H - top - bottom));
   const dot = (cx, cy, size, name) => `<rect class="${name}" x="${cx - (size - 1) / 2}" y="${cy - (size - 1) / 2}" width="${size}" height="${size}"/>`;
-  const short = (key) => toDate(key).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const short = (key) => shortDate.format(toDate(key));
 
   let grid = "";
   for (let v = min; v <= max; v += step) {
@@ -753,13 +906,13 @@ function drawChart(points, metric) {
   for (let i = 1; i < points.length; i++) {
     const [x1, y1, x2, y2] = [x(i - 1), y(values[i - 1]), x(i), y(values[i])];
     const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1), 1);
-    for (let n = 0; n <= steps; n++) line += dot(Math.round(x1 + ((x2 - x1) * n) / steps), Math.round(y1 + ((y2 - y1) * n) / steps), 1, "line");
+    for (let n = 0; n <= steps; n++) line += `M${Math.round(x1 + ((x2 - x1) * n) / steps)} ${Math.round(y1 + ((y2 - y1) * n) / steps)}h1v1h-1z`;
   }
   const crowded = points.length > 25;
   box.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="${esc(metric.label)} over ${plural(points.length, "session")}. The list below has every number.">
     ${grid}
     <rect class="grid cursor" y="${top}" width="1" height="${H - top - bottom}"/>
-    ${line}
+    <path class="line" d="${line}"/>
     ${crowded ? "" : points.map((p, i) => dot(x(i), y(p.value), 3, "line")).join("")}
     <rect class="line pick" width="5" height="5"/>
     <text class="end" x="${x(points.length - 1) + 4}" y="${y(values.at(-1)) + 4}">${values.at(-1)}</text>
@@ -796,7 +949,7 @@ function backupNote() {
   const days = Math.floor((Date.now() - since) / DAY_MS);
   if (days < BACKUP_EVERY_DAYS) return "";
   return `<div class="note"><p><b>Time for a backup.</b> ${data.lastExport ? `Your last one was ${plural(days, "day")} ago.` : "You haven't made one yet."}</p>
-    <div class="row"><button class="main" data-do="export">Export now</button><button data-do="snooze">Remind me tomorrow</button></div></div>`;
+    <div class="row"><button class="main" data-do="export">Export now</button><button data-do="snooze">Later</button></div></div>`;
 }
 
 let installPrompt = null;
@@ -816,26 +969,28 @@ function drawSettings() {
   $("#screen").innerHTML = `<header class="top"><h1>Settings</h1></header>
     ${installNote()}
     <section class="card"><h2>My split</h2>
-      <p>${hasPlan() ? WEEK.filter((d) => planFor(d).length).map((d) => `${data.inOrder ? dayName(d) : DAY_NAMES[d].slice(0, 3)}: ${esc(titleOf(d))}`).join("<br>") : "No split yet."}</p>
+      <p>${hasPlan() ? plannedDays().map((d) => esc(data.titles[d] || dayName(d))).join(", ") : "Nothing planned yet."}</p>
       <a class="button wide" href="#plan">Edit my split</a>
     </section>
     <section class="card"><h2>Backup</h2>
-      <p>Your workouts are stored only on this phone. ${plural(done.length, "workout")} saved. ${data.lastExport ? "Last backup: " + niceDate(dateKey(new Date(data.lastExport))) + "." : "No backup yet."}</p>
+      <p>${plural(done.length, "workout")}, only on this phone. ${data.lastExport ? "Last backup: " + niceDate(dateKey(new Date(data.lastExport))) + "." : "No backup yet."}</p>
       <button class="main wide" data-do="export">Export backup</button>
       <button class="wide" data-do="import">Import backup</button>
       <input type="file" id="file" hidden>
-      <p class="hint">The backup lands in your Downloads folder. Copy it to Google Drive or email it to yourself, so it survives a lost phone.</p>
+      <p class="hint">It saves to Downloads. Keep a copy off your phone, like in Google Drive.</p>
     </section>
     <section class="card"><h2>Look</h2>
-      <div class="choice">${["light", "dark"].map((t) => `<button data-do="theme" data-id="${t}" aria-pressed="${data.theme === t}">${t === "light" ? "Light" : "Dark"}</button>`).join("")}</div>
+      <div class="choice">${Object.entries(THEMES).map(([t, look]) => `<button data-do="theme" data-id="${t}" aria-pressed="${data.theme === t}">${look.name}</button>`).join("")}</div>
     </section>
-    <section class="card"><h2>Rest time for added exercises</h2>
-      <p>Each exercise has its own rest time. Change it from the ••• button on the exercise.</p>
-      ${bigStepper("default-rest", clock(data.rest))}
+    <section class="card"><h2>Rest timer</h2>
+      <div class="line"><span>New exercises</span>${bigStepper("default-rest", clock(data.rest))}</div>
+      <div class="choice">${[["", "Vibrate"], ["1", "Vibrate + beep"]].map(([on, label]) => `<button data-do="beep" data-on="${on}" aria-pressed="${data.beep === Boolean(on)}">${label}</button>`).join("")}</div>
     </section>
     ${mine.length ? `<section class="card"><h2>Exercises you added</h2>
-      <p>Removing one takes it off the list. Your past workouts keep it.</p>
-      ${mine.map((c) => `<div class="line"><span>${esc(c.name)}</span><button data-do="hide-own" data-name="${esc(c.name)}" aria-label="Remove ${esc(c.name)}">Remove</button></div>`).join("")}
+            ${mine.map((c) => `<div class="line"><span>${esc(c.name)}</span><button data-do="hide-own" data-name="${esc(c.name)}" aria-label="Remove ${esc(c.name)}">Remove</button></div>`).join("")}
+    </section>` : ""}
+    ${navigator.serviceWorker && navigator.serviceWorker.controller ? `<section class="card"><h2>Updates</h2>
+      <button class="wide ${updateReady ? "main" : ""}" data-do="${updateReady ? "reload" : "check-update"}">${updateReady ? "Reload to update" : "Check for an update"}</button>
     </section>` : ""}
     <p class="hint">Theme and font: Aseprite Default Theme by David Capello, Ilija Melentijevic and Nicolas Desilets, and Aseprite Font by David Capello. Changed for this app. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>`;
 }
@@ -903,14 +1058,14 @@ function drawPlan(day) {
   if (!WEEK.includes(day)) {
     $("#screen").innerHTML = `<a class="back" href="#settings">‹ Settings</a>
       <header class="top"><h1>My split</h1></header>
-      <button class="main wide" data-do="splits">Ready-made splits</button>
-      <p class="hint">Or tap a day to build your own. Drag the lines to move a day.</p>
-      <div class="list week" data-sort="week">${WEEK.map((d) => `<div class="sort" data-id="${d}"><a href="#plan/${d}"><b>${dayName(d)}${planFor(d).length || !data.inOrder ? ": " + esc(titleOf(d)) : ""}</b>
-        <small>${planFor(d).length ? plural(planFor(d).length, "exercise") : "Tap to add exercises"}</small></a>${GRIP}</div>`).join("")}</div>
+      <p class="hint">Tap a day to fill it. Drag to move it.</p>
+      <div class="list week" data-sort="week">${WEEK.map((d) => `<div class="sort" data-id="${d}"><a href="#plan/${d}"><b>${planFor(d).length || !data.inOrder ? esc(dayLabel(d)) : dayName(d)}</b>
+        <small>${planFor(d).length ? plural(planFor(d).length, "exercise") : "Empty"}</small></a>${GRIP}</div>`).join("")}</div>
       <section class="card"><h2>Schedule</h2>
         <div class="choice">${[[false, "Fixed days"], [true, "In order"]].map(([on, label]) => `<button data-do="schedule" data-on="${on ? 1 : ""}" aria-pressed="${data.inOrder === on}">${label}</button>`).join("")}</div>
         <p class="hint">${data.inOrder ? "The app opens the next workout in line, whatever day it is. Miss a day and nothing is skipped." : "Each workout stays on its weekday, even if you miss one."}</p>
-      </section>`;
+      </section>
+      ${hasPlan() ? `<button class="wide danger" data-do="clear-week">Clear the whole week</button>` : ""}`;
     return;
   }
   const list = planFor(day);
@@ -924,7 +1079,7 @@ function drawPlan(day) {
       <small>${planLine(p)} · rest ${clock(p.rest)}</small></button>${GRIP}</div>`).join("")}</div>
     <button class="main wide" data-do="plan-add" data-day="${day}">Add exercises</button>
     ${others.length ? `<span class="pop wide"><select id="copy-day" data-day="${day}" aria-label="Copy another day"><option value="">Copy another day here</option>
-      ${others.map((d) => `<option value="${d}">${dayName(d)}: ${esc(titleOf(d))}</option>`).join("")}</select></span>` : ""}
+      ${others.map((d) => `<option value="${d}">${esc(dayLabel(d))}</option>`).join("")}</select></span>` : ""}
     ${list.length ? `<button class="wide danger" data-do="plan-clear" data-day="${day}">${data.inOrder ? "Clear this day" : "Make it a rest day"}</button>` : ""}`;
 }
 
@@ -971,33 +1126,31 @@ function changePlan(change, message) {
   dropUndo();
   catchUp();
   const before = copy({ plan: data.plan, titles: data.titles });
+  const untouched = !changedFromPlan();
   for (const day of WEEK) data.plan[day] = planFor(day);
   change();
   save();
-  refreshToday();
+  refreshToday(untouched);
   draw();
-  if (message) toast(message, () => { catchUp(); Object.assign(data, before); save(); refreshToday(); draw(); });
+  if (message) {
+    toast(message, () => {
+      catchUp();
+      const same = !changedFromPlan();
+      Object.assign(data, before);
+      save();
+      refreshToday(same);
+      draw();
+    });
+  }
 }
 
-// Rebuild the open workout from the new split, unless you already started it.
-function refreshToday() {
+// Rebuild the open workout from the new split, unless you already started or changed it.
+function refreshToday(untouched) {
   const id = current.date + "_" + current.day;
-  if (view.live && !current.items.some((i) => i.sets.some((s) => s.done)) && data.workouts[id]) { delete data.workouts[id]; save(); }
+  if (view.live && untouched && !current.items.some((i) => i.sets.some((s) => s.done)) && data.workouts[id]) { delete data.workouts[id]; save(); }
   if (view.live && !data.workouts[id]) view = pickStart();
   current = openWorkout(view.date, view.day);
   view.open = {};
-}
-
-function showSplits() {
-  showSheet(`<div class="line"><h2>Ready-made splits</h2><button data-do="close-sheet">Cancel</button></div>
-    <p>A starting point. You can change everything after.</p>
-    <div class="list">${SPLITS.map((s, n) => `<button data-do="use-split" data-n="${n}"><b>${esc(s.name)}</b><small>${esc(s.about)}</small></button>`).join("")}
-    <button data-do="use-split" data-n="-1"><b>Empty week</b><small>Clear it and start from nothing.</small></button></div>`, true);
-}
-
-function useSplit(n) {
-  closeSheet();
-  changePlan(() => Object.assign(data, splitToPlan(SPLITS[n])), n < 0 ? "Your week is empty" : `Loaded ${SPLITS[n].name}`);
 }
 
 function showPlanItem(day, i) {
@@ -1018,10 +1171,10 @@ function showPlanItem(day, i) {
 // ---------------------------------------------------------------- 9 POP-UPS
 
 let toastTimer;
-function toast(message, undo) {
+function toast(message, undo, label = "Undo") {
   undoAction = undo || null;
   const box = $("#toast");
-  box.innerHTML = `<span>${esc(message)}</span>${undo ? `<button data-do="undo">Undo</button>` : ""}`;
+  box.innerHTML = `<span>${esc(message)}</span>${undo ? `<button data-do="undo">${label}</button>` : ""}`;
   box.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { box.hidden = true; undoAction = null; }, undo ? 8000 : 4500);
@@ -1058,6 +1211,15 @@ function showMenu(i) {
     <button class="main wide" data-do="close-sheet">Close</button>`);
 }
 
+function showDayMenu() {
+  const isPast = current.date !== dateKey();
+  showSheet(`<h2>${isPast ? niceDate(current.date) : dayName(current.day)}</h2>
+    ${isPast && isSaved() ? `<button class="wide" data-do="change-date">Change date</button>` : ""}
+    ${isPast ? "" : `<a class="button wide" href="#plan/${current.day}">Edit the plan for ${dayName(current.day)}</a>`}
+    ${isSaved() ? `<button class="wide danger" data-do="delete-workout">${isPast ? "Delete this workout" : "Start today over"}</button>` : ""}
+    <button class="main wide" data-do="close-sheet">Close</button>`);
+}
+
 function showNote(i) {
   const name = current.items[i].name;
   showSheet(`<h2>${esc(name)} note</h2>
@@ -1069,11 +1231,11 @@ function showNote(i) {
 // Pick a date for a missed workout, or move the open workout to another date.
 function showDatePicker(moving) {
   const date = moving ? current.date : dateKey(new Date(Date.now() - DAY_MS));
-  showSheet(`<h2>${moving ? "Change date" : "Add a missed workout"}</h2>
+  showSheet(`<h2>${moving ? "Change date" : "Log a past workout"}</h2>
     <label class="ask" for="past-date">Date</label>
     <input type="date" id="past-date" value="${date}" max="${dateKey()}">
     ${moving ? "" : `<label class="ask" for="past-day">Which workout</label>
-    <span class="pop"><select id="past-day">${WEEK.map((d) => `<option value="${d}" ${d === dayFor(date) ? "selected" : ""}>${dayName(d)}: ${esc(titleOf(d))}</option>`).join("")}</select></span>`}
+    <span class="pop"><select id="past-day">${WEEK.map((d) => `<option value="${d}" ${d === dayFor(date) ? "selected" : ""}>${esc(dayLabel(d))}</option>`).join("")}</select></span>`}
     <button class="main wide" data-do="${moving ? "move-date" : "open-new-past"}">${moving ? "Move workout" : "Continue"}</button>
     <button class="wide" data-do="close-sheet">Cancel</button>`);
 }
@@ -1110,6 +1272,7 @@ function deleteWorkout() {
   const gone = copy(current);
   const id = gone.date + "_" + gone.day;
   const wasPast = !view.live;
+  closeSheet();
   catchUp();
   delete data.workouts[id];
   save();
@@ -1167,15 +1330,28 @@ const optionsHtml = (names, on) => names.map((n) => `<option ${n === on ? "selec
 // "Push-ups" and "push up" should both find "Push-up".
 const squash = (text) => text.toLowerCase().replace(/[^a-z0-9.]/g, "");
 
+// What the search looks through. Worked out once per exercise, because the list is long.
+const searchTexts = new Map();
+function searchText(e) {
+  if (!searchTexts.has(e.name)) {
+    searchTexts.set(e.name, {
+      find: squash(e.name),
+      findAll: squash(e.name.replace(/^(One|1)-arm| 1-arm/, "$& single-arm")) + " " + squash(e.group) + " " + squash(e.gear),
+    });
+  }
+  return searchTexts.get(e.name);
+}
+
 // For the open workout: add an exercise, or swap number "swap".
 function showPicker(swap) {
   pickFrom("Add exercises", swap === null ? null : current.items[swap].name, (names) => {
     if (swap !== null) return swapExercise(swap, names[0]);
     const first = current.items.length;
+    if (current.items.length) view.focus = first;
     changeWithUndo(names.length > 1 ? `Added ${names.length} exercises` : `Added ${names[0]}`, () => {
       for (const name of names) current.items.push(newItem(defaultsFor(name), current.date, current.day));
     });
-    document.querySelector(`[data-card="${first}"]`).scrollIntoView({ block: "center" });
+    document.querySelector(`[data-card="${first}"]`).scrollIntoView({ block: "nearest" });
   });
 }
 
@@ -1184,19 +1360,15 @@ function showPicker(swap) {
 function pickFrom(title, oldName, choose) {
   const all = allExercises();
   const old = oldName ? info(oldName) : null;
-  const used = {}; // the last date you did each exercise
-  for (const w of Object.values(data.workouts)) {
-    for (const i of w.items) if (i.sets.some((s) => s.done) && w.date > (used[i.name] || "")) used[i.name] = w.date;
-  }
+  const lastUsed = (name) => (sessionsOf(name).at(-1) || { date: "" }).date;
   const oldWords = old ? old.name.toLowerCase().split(/[ -]/) : [];
   picking = {
-    choose, shown: PAGE, many: !old, ticked: [], gear: "Any equipment",
+    choose, shown: PAGE, many: !old, ticked: [], names: new Set(all.map((e) => e.name.toLowerCase())), gear: "Any equipment",
     group: old && all.some((e) => e.group === old.group) ? old.group : "All muscles",
     list: all.map((e) => ({
-      ...e, used: used[e.name] || "",
-      find: squash(e.name),
-      findAll: squash(e.name.replace(/^(One|1)-arm| 1-arm/, "$& single-arm")) + " " + squash(e.group) + " " + squash(e.gear),
-      alike: e.name.toLowerCase().split(/[ -]/).filter((w) => oldWords.includes(w)).length,
+      ...e, used: lastUsed(e.name),
+      ...searchText(e),
+      alike: old ? e.name.toLowerCase().split(/[ -]/).filter((w) => oldWords.includes(w)).length : 0,
     })).filter((e) => !old || e.name !== old.name),
   };
   // Name the common equipment. Everything rare goes under "Other".
@@ -1239,7 +1411,7 @@ function findExercises(typed) {
 function drawResults() {
   const typed = $("#search").value.trim();
   const found = findExercises(typed);
-  const exact = allExercises().some((e) => e.name.toLowerCase() === typed.toLowerCase());
+  const exact = picking.names.has(typed.toLowerCase());
   const filtered = picking.group !== "All muscles" || picking.gear !== "Any equipment";
   const row = (e) => {
     const on = picking.ticked.includes(e.name);
@@ -1276,6 +1448,12 @@ function pickExercise(name) {
 const actions = {
   day: (d) => { showWorkout(dateKey(), d.day); drawWorkout(); },
   today: () => { restart(); if (current.date !== dateKey()) { showWorkout(dateKey(), dayFor(dateKey())); draw(); } },
+  focus: (d) => {
+    view.focus = isOpen(+d.i) ? -1 : +d.i;
+    view.open = {};
+    drawWorkout();
+    $(`[data-card="${d.i}"]`).scrollIntoView({ block: "nearest" });
+  },
   open: (d) => { view.open[d.i] = +d.s; redrawCard(+d.i); },
   close: (d) => { view.open[d.i] = -1; redrawCard(+d.i); },
   step: (d, button) => stepNumber(button),
@@ -1305,15 +1483,17 @@ const actions = {
   },
   "del-set": (d) => changeWithUndo("Set removed", () => current.items[d.i].sets.pop()),
   menu: (d) => showMenu(+d.i),
+  "day-menu": showDayMenu,
   move: (d) => {
     const [item] = current.items.splice(+d.i, 1);
     current.items.splice(+d.i + +d.by, 0, item);
+    view.focus = +d.i + +d.by;
     view.open = {};
     saveWorkout();
     drawWorkout();
     showMenu(+d.i + +d.by);
   },
-  remove: (d) => { closeSheet(); changeWithUndo("Exercise removed", () => current.items.splice(+d.i, 1)); },
+  remove: (d) => { closeSheet(); delete view.focus; changeWithUndo("Exercise removed", () => current.items.splice(+d.i, 1)); },
   add: () => showPicker(null),
   note: (d) => showNote(+d.i),
   "weight-step": (d) => {
@@ -1324,6 +1504,8 @@ const actions = {
     showMenu(+d.i);
   },
   "history-tab": (d) => { historyTab = d.id; draw(); },
+  month: (d) => { monthBack = Math.max(0, monthBack + +d.by); draw(); },
+  older: () => { workoutsShown += 60; draw(); },
   "add-past": () => showDatePicker(false),
   "open-new-past": () => {
     const day = $("#past-day").value;
@@ -1373,7 +1555,6 @@ const actions = {
     drawWorkout();
     toast(`Saved for ${data.inOrder ? "" : "every "}${dayName(day)}`, () => { if (before) data.plan[day] = before; else delete data.plan[day]; save(); draw(); });
   },
-  splits: showSplits,
   schedule: (d) => {
     catchUp();
     data.inOrder = Boolean(d.on);
@@ -1381,10 +1562,7 @@ const actions = {
     if (view.live) { view = pickStart(); current = openWorkout(view.date, view.day); }
     draw();
   },
-  "use-split": (d) => {
-    const go = () => useSplit(+d.n);
-    if (hasPlan()) ask("Replace your split?", "Your workout history stays. Only the weekly plan changes.", "Replace it", go); else go();
-  },
+  "clear-week": () => changePlan(() => { data.plan = {}; data.titles = {}; }, "Your week is empty"),
   "plan-add": (d) => pickFrom("Add exercises", null, (names) => changePlan(() => {
     for (const name of names) {
       const { sets, lo, hi, rest } = defaultsFor(name);
@@ -1405,7 +1583,9 @@ const actions = {
   "plan-remove": (d) => { closeSheet(); changePlan(() => data.plan[d.day].splice(+d.i, 1), "Exercise removed"); },
   "plan-clear": (d) => changePlan(() => { data.plan[d.day] = []; delete data.titles[d.day]; }, `${dayName(d.day)} is cleared`),
   adjust: (d) => adjust(d.id, +d.by),
+  beep: (d) => { catchUp(); data.beep = Boolean(d.on); save(); readySound(); beep(); draw(); },
   theme: (d) => { catchUp(); data.theme = d.id; save(); draw(); },
+  "more-sessions": () => { sessionsShown += 60; draw(); },
   metric: (d) => { metricId = d.id; draw(); },
   "open-past": (d) => { showWorkout(d.date, d.day); location.hash = "#workout"; },
   export: exportBackup,
@@ -1416,6 +1596,8 @@ const actions = {
   "rest-more": () => { const left = (timer.end - Date.now()) / 1000 + 15; setTimer({ ...timer, end: timer.end + 15000, total: Math.max(timer.total, left) }); },
   "rest-stop": () => setTimer(null),
   undo: () => { const action = undoAction; $("#toast").hidden = true; undoAction = null; if (action) action(); },
+  "check-update": () => { checking = true; toast("Checking"); navigator.serviceWorker.controller.postMessage("check"); },
+  reload: () => location.reload(),
   yes: () => { closeSheet(); askAction(); },
   "close-sheet": closeSheet,
 };
@@ -1465,10 +1647,10 @@ function page() {
   return { name: ["history", "settings", "plan"].includes(name) ? name : "workout", exercise };
 }
 
-// Colors and pictures for light and dark are at the bottom of style.css.
+// Colors and pictures for every look are at the top of style.css.
 function applyTheme() {
   document.documentElement.dataset.theme = data.theme;
-  $('meta[name="theme-color"]').content = data.theme === "dark" ? "#202125" : "#655561";
+  $('meta[name="theme-color"]').content = THEMES[data.theme].bar;
 }
 
 function draw() {
@@ -1523,7 +1705,22 @@ setInterval(() => {
   if (view.live && current.date !== dateKey() && !$("#sheet").open && pickStart().date !== current.date) restart();
 }, 60000);
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+// sw.js says when it has downloaded a newer version of the app.
+let updateReady = false;
+let checking = false;
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const asked = checking;
+    if (event.data === "updated") {
+      updateReady = true;
+      if (page().name === "settings") draw();
+      if (!undoAction || asked) toast("A new version is ready", () => location.reload(), "Reload");
+    } else if (asked && event.data === "same") toast("You have the newest version");
+    else if (asked && event.data === "failed") toast("Couldn't check. Are you online?");
+    checking = false;
+  });
+}
 
 draw();
 drawTimer();

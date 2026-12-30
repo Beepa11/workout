@@ -35,13 +35,13 @@ Your workouts are stored only on your phone. They are never uploaded to GitHub.
 
 ## Change something later
 
-1. In your repository, click a file, then the pencil icon. `plan.js` (the ready-made splits) is the easiest one to start with. Your own split is changed in the app, under Settings > My split.
+1. In your repository, click a file, then the pencil icon. `exercises.js` (the exercise list) is the easiest one to start with. Your split is changed in the app, under Settings > My split.
 2. Edit it and click **Commit changes**.
-3. Wait a few minutes. Open the app online for about 10 seconds, close it, and open it again. The second time shows your change.
+3. Wait a few minutes. Open the app online and tap **Reload** when it says a new version is ready.
 
 | File | What it does |
 |---|---|
-| `plan.js` | The ready-made splits |
+| `plan.js` | The original plan, kept for older backups |
 | `exercises.js` | The exercise list |
 | `style.css` | Colors and sizes |
 | `pixels.js` | Keeps every pixel the same size |

@@ -2175,7 +2175,7 @@ const HARDER_TIPS = {
 
 // These start with a 2.5 lb jump, because 5 lb is a lot for a small muscle.
 // You can change the jump for any exercise in the app, from its ••• button.
-const SMALL_STEPS = /lateral raise|front raise|scaption|rear delt fly|reverse fly|(external|internal) rotation|(prone|incline|cable) [ytwi] raise|cuban|wrist|neck (curl|flexion|extension|side|raise|harness)|powell|trap-3|lu raise|around the world|tibialis/i;
+const SMALL_STEPS = /lateral raise|front raise|scaption|rear delt fly|reverse fly|(external|internal) rotation|(prone|incline|cable) [ytwi] raise|cuban|wrist|\bneck (curl|flexion|extension|side|raise|harness)|powell|trap-3|lu raise|around the world|tibialis/i;
 
 // Gym shorthand and other spellings. Typing the left side finds the right side.
 const SHORTHAND = {

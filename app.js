@@ -478,7 +478,15 @@ function barOf(e) {
   return [45, 44.09].includes(mine) ? normalBar(e.name) : shown(e.name, mine); // gyms use these two as the same bar
 }
 const PLATES = { lb: [45, 35, 25, 10, 5, 2.5, 1.25], kg: [25, 20, 15, 10, 5, 2.5, 1.25] };
-// Which plates go on each side. Empty when they can't add up to that weight.
+// The plates on one side, biggest first. Null when no plates add up to that weight.
+function platesFor(e, w, bar) {
+  let left = (w - bar) / 2;
+  const plates = [];
+  for (const plate of PLATES[unitOf(e.name)]) while (left >= plate) { plates.push(plate); left -= plate; }
+  return left ? null : plates;
+}
+const platesButton = (e, lb) => platesText(e, lb) || "Add up my plates";
+// In words. Empty when they can't add up to that weight.
 function platesText(e, lb) {
   const w = shown(e.name, lb);
   const bar = takesPlates(e) ? barOf(e) : null;
@@ -488,10 +496,8 @@ function platesText(e, lb) {
   if (!w) return "";
   const what = bar ? `${bar} ${unitOf(e.name)} ${e.gear === "Dumbbell" ? "handle" : "bar"}` : "";
   if (w === bar) return `Just the ${what}`;
-  let left = (w - bar) / 2;
-  const plates = [];
-  for (const plate of PLATES[unitOf(e.name)]) while (left >= plate) { plates.push(plate); left -= plate; }
-  return left ? "" : `${what}${what && ", "}${plates.join(" + ")} each side`;
+  const plates = platesFor(e, w, bar);
+  return !plates ? "" : `${what}${what && ", "}${plates.join(" + ")} each side`;
 }
 
 // A farmer's carry holds real weight. A plank only has weight added to your body.
@@ -857,7 +863,7 @@ function setHtml(i, s, e, last, best) {
       ${stepper("r", { time: "seconds", cardio: "minutes" }[e.kind] || "reps", set.r, "numeric")}
       ${hasDistance(e) ? stepper("d", data.distance === "km" ? "km" : "miles", shownDistance(set.d), "decimal") : ""}
     </div>
-    ${takesPlates(e) && barOf(e) !== null ? `<p class="plates">${platesText(e, set.w)}</p>` : ""}
+    ${takesPlates(e) && (barOf(e) !== null || e.gear !== "Dumbbell") ? `<button class="wide plates" data-do="plates" ${at}>${platesButton(e, set.w)}</button>` : ""}
     <div class="finish">
       ${e.kind === "time" && isNow() ? `<button class="holdbtn" data-do="${holdIs(i, s) ? "hold-stop" : "hold"}" ${at}>${holdIs(i, s) ? "Stop timer" : "Start timer"}</button>` : ""}
       ${isSimple(e) || isJump(e) || e.kind === "time" ? "" : `<div class="rir" role="group" aria-label="Reps left in the tank"><span>Reps left in the tank</span>
@@ -900,7 +906,7 @@ function changeNumber(i, s, field, value) {
   const box = card.querySelector(`input[data-f="${field}"][data-s="${s}"]`);
   if (box && box !== document.activeElement) box.value = (field === "w" ? shown(item.name, value) : field === "d" ? shownDistance(value) : value) ?? "";
   const plates = card.querySelector(".plates");
-  if (plates && field === "w") plates.textContent = platesText(e, value);
+  if (plates && field === "w") plates.textContent = platesButton(e, value);
   // You changed the weight yourself, so take away the "+5" button.
   const bump = card.querySelector('[data-do="bump"]');
   if (bump && field === "w") bump.closest(".tip").remove();
@@ -1654,6 +1660,35 @@ function showMenu(i) {
     <button class="main wide" data-do="close-sheet">Close</button>`);
 }
 
+// PLATE PICKER: tap the plates on one side of the bar, and it works out the total.
+let loading = null; // { i, s, plates }
+function openPlates(i, s) {
+  const { name, sets } = current.items[i];
+  const e = info(name), w = shown(name, sets[s].w), bar = barOf(e) || 0;
+  loading = { i, s, plates: (w && w >= bar && platesFor(e, w, bar)) || [] };
+  drawPlates();
+}
+function drawPlates() {
+  const { i, s, plates } = loading;
+  const { name, sets } = current.items[i];
+  const e = info(name), unit = unitOf(name), what = e.gear === "Dumbbell" ? "handle" : "bar";
+  showSheet(`<h2>${esc(name)}, set ${s + 1}</h2>
+    <p>Tap the plates on one side:</p>
+    <div class="platerow">${PLATES[unit].map((n) => `<button data-do="plate" data-n="${n}">${n}</button>`).join("")}</div>
+    <p class="onside">${plates.length ? plates.join(" + ") : "No plates"}</p>
+    <div class="row"><button data-do="plate-off" ${plates.length ? "" : "disabled"}>Take one off</button><button data-do="plate-clear">Just the ${what}</button></div>
+    <div class="line"><label for="plate-bar">${what === "bar" ? "Bar" : "Handle"} weight</label><span class="barline"><input id="plate-bar" inputmode="decimal" autocomplete="off" placeholder="–" value="${barOf(e) ?? ""}"></span></div>
+    <p class="total">Total: ${shown(name, sets[s].w) ?? "–"} ${unit}</p>
+    <button class="main wide" data-do="close-sheet">Done</button>`);
+}
+// Puts bar + plates on both sides in the set.
+function savePlates() {
+  const { i, s, plates } = loading;
+  const { name } = current.items[i];
+  const total = (barOf(info(name)) || 0) + 2 * plates.reduce((sum, n) => sum + n, 0);
+  changeNumber(i, s, "w", total ? typedWeight(name, total) : null);
+}
+
 function showDayMenu() {
   const isPast = current.date !== dateKey();
   showSheet(`<h2>${isPast ? niceDate(current.date) : dayName(current.day)}</h2>
@@ -2116,6 +2151,10 @@ const actions = {
   "del-set": (d) => changeWithUndo("Set removed", () => current.items[d.i].sets.pop()),
   menu: (d) => showMenu(+d.i),
   "day-menu": showDayMenu,
+  plates: (d) => openPlates(+d.i, +d.s),
+  plate: (d) => { loading.plates.push(+d.n); savePlates(); drawPlates(); },
+  "plate-off": () => { loading.plates.pop(); savePlates(); drawPlates(); },
+  "plate-clear": () => { loading.plates = []; savePlates(); drawPlates(); },
   move: (d) => {
     const before = [...current.items];
     const [item] = current.items.splice(+d.i, 1);
@@ -2334,13 +2373,19 @@ document.addEventListener("input", (event) => {
     if (box.value.trim()) data.titles[box.dataset.day] = box.value.trim(); else delete data.titles[box.dataset.day];
     save();
   }
-  if (box.id === "bar") {
+  if (box.id === "bar" || box.id === "plate-bar") {
     catchUp();
-    const { name } = current.items[box.dataset.i];
+    const { name } = current.items[box.id === "bar" ? box.dataset.i : loading.i];
     const weight = typedWeight(name, box.value, 300);
     if (weight === null) delete data.bars[name]; else data.bars[name] = weight;
     save();
-    redrawCard(+box.dataset.i);
+    if (box.id === "bar") redrawCard(+box.dataset.i);
+    else {
+      // A different bar with the same plates is a different total.
+      if (loading.plates.length || current.items[loading.i].sets[loading.s].w !== null) savePlates();
+      redrawCard(loading.i);
+      $(".total").textContent = `Total: ${shown(name, current.items[loading.i].sets[loading.s].w) ?? "–"} ${unitOf(name)}`;
+    }
   }
   if (box.id === "workout-note") {
     if (box.value.trim()) current.note = box.value; else delete current.note;
@@ -2366,7 +2411,7 @@ document.addEventListener("change", (event) => {
   if (event.target.id === "file" && event.target.files[0]) { importBackup(event.target.files[0]); event.target.value = ""; }
 });
 // Tapping a number or the search box selects what's in it, so typing replaces it.
-document.addEventListener("focusin", (event) => { if (event.target.tagName === "INPUT" && (event.target.dataset.f || ["bar", "search"].includes(event.target.id))) event.target.select(); });
+document.addEventListener("focusin", (event) => { if (event.target.tagName === "INPUT" && (event.target.dataset.f || ["bar", "plate-bar", "search"].includes(event.target.id))) event.target.select(); });
 
 function page() {
   const [name, ...rest] = location.hash.slice(1).split("/");

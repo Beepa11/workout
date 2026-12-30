@@ -45,6 +45,8 @@ function toNumber(value, max) {
 // Everything lives in this phone's browser storage under one name.
 
 const SAVE_NAME = "workout-logger";
+const UNREADABLE = "workout-logger-unreadable";
+const VERSION = 2; // goes up when the saved data changes shape. cleanData updates older data.
 // Every look the app has. To add one: add a line here (bar is the color of the
 // phone's top bar), and give it colors and pictures at the top of style.css.
 const THEMES = {
@@ -52,9 +54,11 @@ const THEMES = {
   dark: { name: "Dark", bar: "#202125" },
 };
 
-const emptyData = () => ({ version: 2, workouts: {}, plan: {}, titles: {}, inOrder: false, custom: [], notes: {}, steps: {}, bars: {}, theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
+const emptyData = () => ({ version: VERSION, workouts: {}, plan: {}, titles: {}, inOrder: false, custom: [], notes: {}, steps: {}, bars: {}, theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
 let sessionIndex = null; // see sessionsOf
 let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
+let skipped = 0; // how many damaged workouts cleanData left out
+let damagedText = null; // saved data with damaged parts, waiting to be copied somewhere safe
 let data = loadData();
 
 function loadData() {
@@ -63,10 +67,19 @@ function loadData() {
   sessionIndex = null;
   if (!saved) return emptyData();
   try {
-    return cleanData(JSON.parse(saved));
+    const clean = cleanData(JSON.parse(saved));
+    if (skipped) damagedText = saved;
+    return clean;
   } catch (error) {
-    // Never throw away data we could not read. Keep it under another name.
-    try { localStorage.setItem(SAVE_NAME + "-unreadable", saved); } catch (full) { /* no room for a second copy */ }
+    // Never throw away data we could not read. Move it to its own name, so nothing can
+    // overwrite it. The workout screen shows a note for as long as it is there.
+    let n = 1;
+    while (localStorage.getItem(UNREADABLE + n) !== null) n++;
+    localStorage.removeItem(SAVE_NAME);
+    try {
+      localStorage.setItem(UNREADABLE + n, saved);
+      lastSaved = null;
+    } catch (full) { localStorage.setItem(SAVE_NAME, saved); }
     return emptyData();
   }
 }
@@ -100,7 +113,9 @@ function cleanData(raw) {
   if (!raw || typeof raw !== "object" || !raw.workouts || typeof raw.workouts !== "object") {
     throw new Error("Not a workout backup");
   }
+  if (raw.version > VERSION) throw new Error("newer");
   const clean = emptyData();
+  skipped = 0;
   // Before version 2 everyone had the original plan unless they changed a day. Keep it for them.
   const old = (raw.version || 1) < 2 ? oldPlan() : null;
   if (old) Object.assign(clean, old);
@@ -115,7 +130,8 @@ function cleanData(raw) {
     ...(item.link ? { link: true } : {}), // superset with the exercise below it
   });
   for (const w of Object.values(raw.workouts)) {
-    if (!w || !/^\d{4}-\d{2}-\d{2}$/.test(w.date) || isNaN(toDate(w.date)) || !WEEK.includes(w.day)) continue;
+    if (!w || !/^\d{4}-\d{2}-\d{2}$/.test(w.date) || isNaN(toDate(w.date)) || !WEEK.includes(w.day) || !Array.isArray(w.items)) { skipped++; continue; }
+    if (w.items.some((i) => !i || !i.name || !Array.isArray(i.sets))) skipped++; // part of it is damaged
     clean.workouts[w.date + "_" + w.day] = {
       date: w.date,
       day: w.day,
@@ -541,7 +557,7 @@ function drawWorkout() {
       ${sets.length ? `<p class="count">${done}/${sets.length} sets</p>` : ""}
       ${isPast || hasPlan() || isSaved() ? `<button class="icon" data-do="day-menu" aria-label="Options for this workout">•••</button>` : ""}
     </header>
-    ${isPast ? "" : installNote() + backupNote()}
+    ${isPast ? "" : damagedNote() + installNote() + backupNote()}
     ${current.items.length ? current.items.map((_, i) => cardHtml(i)).join("")
       : hasPlan() || isPast ? `<div class="empty"><h2>Nothing planned</h2><p>Pick another day above, or add an exercise.</p></div>`
       : `<div class="empty"><h2>No split yet</h2><p>Plan your week once and each day fills itself in. Or just add exercises as you go.</p>
@@ -1015,6 +1031,7 @@ function drawSettings() {
       <button class="main wide" data-do="export">Export backup</button>
       ${canSend ? `<button class="wide" data-do="send">Send to Drive or email</button>` : ""}
       <button class="wide" data-do="import">Import backup</button>
+      ${goodCopies().length ? `<button class="wide" data-do="copies">Go back to an earlier copy</button>` : ""}
       <input type="file" id="file" hidden>
       <p class="hint">Export saves to Downloads. Keep a copy off your phone too, in case you lose it.</p>
     </section>
@@ -1060,12 +1077,7 @@ function exportBackup() {
   data.lastExport = Date.now();
   data.remindAfter = null;
   try {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `workout-backup-${dateKey()}.json`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    download(JSON.stringify(data, null, 1), `workout-backup-${dateKey()}.json`);
   } catch (error) {
     [data.lastExport, data.remindAfter] = before;
     toast("Backup failed. Try again.");
@@ -1081,18 +1093,143 @@ async function importBackup(file) {
   try {
     incoming = cleanData(JSON.parse(await file.text()));
   } catch (error) {
-    toast("That isn't a workout backup");
+    toast(error.message === "newer" ? "That backup is from a newer version of the app. Update the app first." : "That isn't a workout backup");
     return;
   }
+  const left = skipped ? ` ${plural(skipped, "workout")} in it ${skipped === 1 ? "is" : "are"} damaged, so some of it will be missing.` : "";
   const count = workoutsDone(incoming).length;
   const mine = workoutsDone().length;
-  ask("Restore this backup?", `It has ${plural(count, "workout")}. It will replace the ${plural(mine, "workout")} on this phone.`, "Replace with backup", () => {
-    const before = data;
-    data = incoming;
-    if (!save()) { data = before; return; }
-    restart();
-    toast("Backup restored", () => { data = before; save(); restart(); });
+  if (!Object.keys(data.workouts).length && !hasPlan()) {
+    return ask("Restore this backup?", `It has ${plural(count, "workout")}.${left}`, "Restore", () => replaceData(incoming, "Backup restored"));
+  }
+  showSheet(`<h2>Import backup</h2>
+    <p>The backup has ${plural(count, "workout")}. This phone has ${mine}.${left}</p>
+    <button class="main wide" data-do="combine">Combine both</button>
+    <p class="hint">Keeps your split and settings. If both have the same workout, the newer one stays.</p>
+    <button class="wide danger" data-do="yes">Replace everything</button>
+    <button class="wide" data-do="close-sheet">Cancel</button>`);
+  askAction = () => replaceData(incoming, "Backup restored");
+  combineAction = () => replaceData(combine(data, incoming), "Backup combined");
+}
+let combineAction = null;
+
+// Adds the workouts, exercises and notes from a backup to what is on this phone.
+function combine(mine, other) {
+  const both = copy(mine);
+  for (const [id, w] of Object.entries(other.workouts)) {
+    if (!both.workouts[id] || w.updated > both.workouts[id].updated) both.workouts[id] = w;
+  }
+  for (const c of other.custom) if (!both.custom.some((m) => m.name === c.name)) both.custom.push(c);
+  for (const what of ["notes", "steps", "bars"]) both[what] = { ...other[what], ...both[what] };
+  if (!WEEK.some((day) => (both.plan[day] || []).length)) Object.assign(both, { plan: other.plan, titles: other.titles, inOrder: other.inOrder });
+  return both;
+}
+
+// Swaps in other data. What was here is kept as a safety copy first.
+async function replaceData(next, message) {
+  catchUp();
+  if (workoutsDone().length || hasPlan()) await keepCopy("before", JSON.stringify(data));
+  const before = data;
+  data = next;
+  if (!save()) { data = before; return; }
+  restart();
+  toast(message, () => { data = before; save(); restart(); });
+}
+
+// SAFETY COPIES. Once a day, and before an import, the app keeps a copy of everything in a
+// second storage on the phone (IndexedDB). They go away if you delete the app's data, so a
+// backup somewhere else still matters.
+const KEEP = { day: 7, before: 3, damaged: 3 }; // how many of each kind to keep
+let copies = []; // newest first: { id, when, why, count }
+
+function copyStore(mode, work) {
+  return new Promise((done, failed) => {
+    const open = indexedDB.open("workout-logger-copies", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("copies", { keyPath: "id", autoIncrement: true });
+    open.onerror = () => failed(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const task = db.transaction("copies", mode);
+      const answer = work(task.objectStore("copies"));
+      task.oncomplete = () => { db.close(); done(answer.result); };
+      task.onabort = task.onerror = () => { db.close(); failed(task.error); };
+    };
   });
+}
+
+async function readCopies() {
+  const all = await copyStore("readonly", (store) => store.getAll());
+  copies = all.map(({ id, when, why, count }) => ({ id, when, why, count })).sort((a, b) => b.when - a.when || b.id - a.id);
+}
+
+// Returns true once the copy is really stored.
+async function keepCopy(why, text) {
+  let count = 0;
+  try { count = why === "damaged" ? 0 : workoutsDone(JSON.parse(text)).length; } catch (error) { /* only for the label */ }
+  try {
+    await copyStore("readwrite", (store) => store.add({ when: Date.now(), why, count, text }));
+    await readCopies();
+    for (const old of copies.filter((c) => c.why === why).slice(KEEP[why])) await copyStore("readwrite", (store) => store.delete(old.id));
+    await readCopies();
+    return true;
+  } catch (error) { return false; }
+}
+
+// The first time you open the app each day, and once at the start.
+async function checkCopies() {
+  try { await readCopies(); } catch (error) { return; /* no second storage, for example in a private tab */ }
+  if (damagedText) {
+    const kept = await keepCopy("damaged", damagedText);
+    damagedText = null;
+    if (kept) save(); // from here on, only the healthy part is used
+    toast(kept ? "Part of a workout was damaged. A copy was kept." : "Part of a workout was damaged.");
+  }
+  const text = localStorage.getItem(SAVE_NAME);
+  const today = copies.some((c) => c.why === "day" && dateKey(new Date(c.when)) === dateKey());
+  if (!today && text && text === lastSaved && workoutsDone().length) await keepCopy("day", text);
+  if (["workout", "settings"].includes(page().name) && !$("#sheet").open && document.activeElement.tagName !== "INPUT") draw();
+}
+
+const goodCopies = () => copies.filter((c) => c.why !== "damaged");
+const copyLabel = (c) => `${niceDate(dateKey(new Date(c.when)))}, ${new Date(c.when).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`;
+function showCopies() {
+  showSheet(`<h2>Earlier copies</h2>
+    <p>Pick one to go back to. What you have now is kept as a copy too.</p>
+    <div class="list">${goodCopies().map((c) => `<button data-do="use-copy" data-id="${c.id}"><b>${copyLabel(c)}</b><small>${plural(c.count, "workout")}${c.why === "before" ? " · before a restore" : ""}</small></button>`).join("")}</div>
+    <button class="main wide" data-do="close-sheet">Close</button>`);
+}
+
+async function useCopy(id) {
+  try {
+    const found = await copyStore("readonly", (store) => store.get(id));
+    const next = cleanData(JSON.parse(found.text));
+    closeSheet();
+    await putAwayUnreadable();
+    await replaceData(next, "Copy restored");
+  } catch (error) { toast("Couldn't open that copy"); }
+}
+
+// Saved data that could not be read at all, kept under its own name.
+const unreadableNames = () => Object.keys(localStorage).filter((name) => name.startsWith(UNREADABLE));
+function damagedNote() {
+  if (!unreadableNames().length) return "";
+  const best = goodCopies()[0];
+  return `<div class="note"><p><b>Your saved workouts got damaged and couldn't be opened.</b> ${best ? "There's a safety copy you can go back to." : "If you have a backup, import it in Settings."}</p>
+    ${best ? `<button class="main wide" data-do="use-copy" data-id="${best.id}">Restore ${copyLabel(best)}</button>` : ""}
+    <div class="row"><button data-do="save-damaged">Save the file</button><button data-do="hide-damaged">Hide this</button></div></div>`;
+}
+// Moves it to the safety copies. It is only removed here once it is stored there.
+async function putAwayUnreadable() {
+  for (const name of unreadableNames()) if (await keepCopy("damaged", localStorage.getItem(name))) localStorage.removeItem(name);
+}
+
+function download(text, name) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 function restart() {
@@ -1689,6 +1826,11 @@ const actions = {
   "open-past": (d) => { showWorkout(d.date, d.day); location.hash = "#workout"; },
   export: exportBackup,
   send: sendBackup,
+  copies: showCopies,
+  "use-copy": (d) => useCopy(+d.id),
+  combine: () => { closeSheet(); combineAction(); },
+  "save-damaged": () => unreadableNames().forEach((name) => download(localStorage.getItem(name), `damaged-workouts-${dateKey()}.txt`)),
+  "hide-damaged": async () => { await putAwayUnreadable(); draw(); },
   import: () => $("#file").click(),
   snooze: () => { catchUp(); data.remindAfter = Date.now() + DAY_MS; save(); draw(); },
   install: async () => { const prompt = installPrompt; installPrompt = null; await prompt.prompt(); draw(); },
@@ -1791,7 +1933,7 @@ let hiddenOn = dateKey();
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") { hiddenOn = dateKey(); return; }
   lastTouch = Date.now();
-  if (hiddenOn !== dateKey()) restart();
+  if (hiddenOn !== dateKey()) { restart(); checkCopies(); }
   else if (localStorage.getItem(SAVE_NAME) !== lastSaved) reloadFromStorage();
   updateAwake();
   drawTimer();
@@ -1832,3 +1974,4 @@ if ("serviceWorker" in navigator) {
 
 draw();
 drawTimer();
+checkCopies();

@@ -60,7 +60,7 @@ const THEMES = {
 // data.plan and data.titles hold a list of exercises and a name for each day of the week. Workouts you
 // save on their own are kept there too, under "s1", "s2" and so on, so the same screens can edit them.
 const isSavedId = (id) => /^s\d+$/.test(id);
-const emptyData = () => ({ version: VERSION, workouts: {}, plan: {}, titles: {}, inOrder: false, splits: [], custom: [], notes: {}, steps: {}, kgSteps: {}, bars: {}, unit: "lb", units: {}, distance: "mi", theme: "light", rest: 90, beep: false, lastExport: null, remindAfter: null });
+const emptyData = () => ({ version: VERSION, workouts: {}, plan: {}, titles: {}, inOrder: false, splits: [], custom: [], notes: {}, steps: {}, kgSteps: {}, bars: {}, unit: "lb", units: {}, distance: "mi", theme: "light", rest: 90, dayStart: 0, beep: false, lastExport: null, remindAfter: null });
 let sessionIndex = null; // see sessionsOf
 let lastSaved = null; // the exact text we last read or wrote, to notice changes from another open copy
 let skipped = 0; // how many damaged workouts cleanData left out
@@ -197,6 +197,7 @@ function cleanData(raw) {
   }
   clean.theme = Object.hasOwn(THEMES, raw.theme) ? raw.theme : "light";
   clean.beep = Boolean(raw.beep);
+  clean.dayStart = Number.isInteger(raw.dayStart) && raw.dayStart > 0 && raw.dayStart <= 12 ? raw.dayStart : 0;
   clean.rest = toNumber(raw.rest, 900) ?? 90;
   clean.lastExport = time(raw.lastExport);
   clean.remindAfter = time(raw.remindAfter);
@@ -306,19 +307,28 @@ const hasDistance = (e) => e.kind === "cardio" && (Boolean(e.mine) || /^(cardio|
 let view = pickStart();
 let current = openWorkout(view.date, view.day);
 
-// Between midnight and 4 AM you may still be finishing yesterday's workout.
+// WHICH DAY IT IS. Your day can start later than midnight (data.dayStart, an hour), so a workout at
+// 5 AM can still count as the day before. Use today() for anything about workouts, never dateKey().
+function today() { return dayOf(Date.now()); }
+function dayOf(time) {
+  const d = new Date(time);
+  d.setHours(d.getHours() - data.dayStart);
+  return dateKey(d);
+}
+// In the first 4 hours of a day you may still be finishing yesterday's workout.
 function lateNightDate() {
-  return new Date().getHours() < 4 ? dateKey(new Date(Date.now() - 5 * 60 * 60 * 1000)) : null;
+  const before = dayOf(Date.now() - 4 * 60 * 60 * 1000);
+  return before === today() ? null : before;
 }
 
 // Today's workout, or the one you were already in the middle of.
 function pickStart() {
-  const today = dateKey();
+  const now = today();
   const recent = Object.values(data.workouts)
     .filter((w) => w.items.some((i) => i.sets.some((s) => s.done)))
-    .filter((w) => w.date === today || (w.date === lateNightDate() && Date.now() - w.updated < 3 * 60 * 60 * 1000))
+    .filter((w) => w.date === now || (w.date === lateNightDate() && Date.now() - w.updated < 3 * 60 * 60 * 1000))
     .sort((a, b) => b.updated - a.updated)[0];
-  return recent ? { date: recent.date, day: recent.day, open: {}, live: true } : { date: today, day: dayFor(today), open: {}, live: true };
+  return recent ? { date: recent.date, day: recent.day, open: {}, live: true } : { date: now, day: dayFor(now), open: {}, live: true };
 }
 
 function openWorkout(date, day) {
@@ -503,12 +513,16 @@ function platesText(e, lb) {
 // A farmer's carry holds real weight. A plank only has weight added to your body.
 const isLoaded = (e) => e.kind === "weight" || (e.kind === "time" && [...PLATE_GEAR, "Kettlebell", "Plate", "Cable", "Machine", "Sandbag", "Sled", "Strongman", "Medicine ball"].includes(e.gear));
 
-// Lifts where you hold a single dumbbell or kettlebell. The others say "lb each".
+// Lifts where you hold a single dumbbell or kettlebell. The others say "lb per dumbbell".
 const isOneWeight = (e) => !/double|two-arm|gorilla|mixed/i.test(e.name) && (/\b(single|one|1)-arm|goblet|bottoms-up/i.test(e.name) || (e.gear === "Kettlebell"
   ? !/farmer|lunge|split squat|step-up|curl|shrug|carry|march|bench press|floor press|romanian|calf|front squat|thruster|jump squat|z press|seated|skull|complex|long cycle/i.test(e.name)
   : /pullover|swing|concentration|turkish|windmill|woodchop|side bend|russian twist|suitcase (carry|march)|waiter|hip thrust|glute bridge|frog pump|kickback$|leg curl|leg extension|preacher curl|snatch|^(seated )?dumbbell overhead (triceps )?extension|external rotation|leaning lateral|powell|trap-3|plank drag|jefferson|clamshell|single-leg|pronation|supination|deviation|cross-body dumbbell|kroc|deadstop|tripod|split-stance|elbow-out|bird dog|sumo dumbbell|counterbalance/i.test(e.name)));
 
 const repWord = (e) => ({ time: "sec", cardio: "min" })[e.kind] || "reps";
+
+// "8 reps each leg". Says "side" when it isn't clearly one leg or one arm.
+const LEG_GROUPS = ["Quads and legs", "Hamstrings and glutes", "Calves"];
+const sideOf = (e) => (/\b(single|one|1)-arm/i.test(e.name) ? "arm" : (LEG_GROUPS.includes(e.group) && !/\bwalk\b|lateral step$/i.test(e.name)) || /\b(single|one|1)-leg/i.test(e.name) ? "leg" : "side");
 
 // "135 lb × 5"
 function setText(e, s) {
@@ -529,7 +543,7 @@ function targetText(item) {
   const e = info(item.name);
   const range = item.lo === item.hi ? item.lo : item.lo + "–" + item.hi;
   if (e.kind === "cardio") return `Aim for ${range} minutes`;
-  return `${plural(item.sets.length, "set")} of ${range} ${repWord(e)}${e.each ? " each side" : ""}`;
+  return `${plural(item.sets.length, "set")} of ${range} ${repWord(e)}${e.each ? " each " + sideOf(e) : ""}`;
 }
 
 // The parts of a workout that make it a plan: exercises, sets, reps and rest. Not the weights.
@@ -673,7 +687,7 @@ function workoutFinished() {
 async function updateAwake() {
   if (!navigator.wakeLock || askingAwake) return;
   const wanted = document.visibilityState === "visible" && page().name === "workout" && current.items.length > 0 &&
-    (current.date === dateKey() || current.date === lateNightDate()) && !workoutFinished() && Date.now() - lastTouch < 30 * 60 * 1000;
+    (current.date === today() || current.date === lateNightDate()) && !workoutFinished() && Date.now() - lastTouch < 30 * 60 * 1000;
   if (wanted && !awake) {
     askingAwake = true;
     try {
@@ -692,12 +706,11 @@ setInterval(updateAwake, 15000);
 
 function drawWorkout() {
   nameWorkout();
-  const today = dateKey();
-  const isPast = current.date !== today;
+  const isPast = current.date !== today();
   const sets = current.items.flatMap((i) => i.sets);
   const done = sets.filter((s) => s.done).length;
 
-  const next = dayFor(today);
+  const next = dayFor(today());
   const strip = data.inOrder && hasPlan() ? plannedDays() : WEEK;
   const days = strip.map((day) => `
     <button class="day ${day === current.day ? "on" : ""}" data-do="day" data-day="${day}"
@@ -854,7 +867,7 @@ function setHtml(i, s, e, last, best) {
       <input id="${field}${i}-${s}" data-f="${field}" ${at} inputmode="${mode}" autocomplete="off" placeholder="–" value="${value ?? ""}">
       <button data-do="step" data-f="${field}" data-by="1" ${at} aria-label="More ${name}">+</button>
     </div>`;
-  const weightName = unitOf(e.name) + (e.kind === "assist" ? " of help" : !isLoaded(e) ? " added" : ["Dumbbell", "Kettlebell"].includes(e.gear) && !isOneWeight(e) ? " each" : "");
+  const weightName = unitOf(e.name) + (e.kind === "assist" ? " of help" : !isLoaded(e) ? " added" : ["Dumbbell", "Kettlebell"].includes(e.gear) && !isOneWeight(e) ? " per " + e.gear.toLowerCase() : "");
 
   return `<div class="set open ${set.done ? "done" : ""}">
     <button class="openhead" data-do="close" ${at}><b>${label}</b><span>${lastText}</span></button>
@@ -931,7 +944,7 @@ function stepNumber(button) {
 }
 
 // Is this workout happening now, not an old one?
-const isNow = () => current.date === dateKey() || current.date === lateNightDate();
+const isNow = () => current.date === today() || current.date === lateNightDate();
 
 // HOW LONG IT TOOK: the time between checking sets, added up. A gap of over an hour doesn't count,
 // so a set you forgot and check at home doesn't add hours. Long cardio gets the time it needs.
@@ -981,7 +994,7 @@ function toggleDone(i, s) {
 }
 
 function showWorkout(date, day) {
-  view = { date, day, open: {}, live: date === dateKey() }; // live: a workout happening now, not an old one
+  view = { date, day, open: {}, live: date === today() }; // live: a workout happening now, not an old one
   current = openWorkout(date, day);
 }
 
@@ -1050,7 +1063,7 @@ function exerciseListHtml() {
 // A month at a glance. Days you trained are filled in, and you can tap them.
 let monthBack = 0; // 0 is this month, 1 is last month
 function calendarHtml() {
-  const now = new Date();
+  const now = toDate(today());
   const first = new Date(now.getFullYear(), now.getMonth() - monthBack, 1, 12);
   const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
   const blanks = (first.getDay() + 6) % 7; // weeks start on Monday, like the plan
@@ -1060,7 +1073,7 @@ function calendarHtml() {
     const key = dateKey(new Date(first.getFullYear(), first.getMonth(), n + 1, 12));
     return trained[key]
       ? `<button data-do="${trained[key].length > 1 ? "which-past" : "open-past"}" data-date="${key}" data-day="${trained[key][0]}" aria-label="${n + 1}, open workout">${n + 1}</button>`
-      : `<span ${key === dateKey() ? `class="now"` : ""}>${n + 1}</span>`;
+      : `<span ${key === today() ? `class="now"` : ""}>${n + 1}</span>`;
   });
   return `<section class="card month"><div class="line">
       <button class="icon" data-do="month" data-by="1" aria-label="Month before">&lt;</button>
@@ -1252,6 +1265,11 @@ function drawSettings() {
       <p class="hint">Converts your history too. To change just one exercise, use its ••• menu.</p>
       <div class="choice">${[["mi", "Miles"], ["km", "Kilometers"]].map(([u, name]) => `<button data-do="distance" data-u="${u}" aria-pressed="${data.distance === u}">${name}</button>`).join("")}</div>
     </section>
+    <section class="card"><h2>Your day</h2>
+      <label class="ask" for="day-start">Starts at</label>
+      <span class="pop"><select id="day-start">${Array.from({ length: 13 }, (_, h) => `<option value="${h}" ${h === data.dayStart ? "selected" : ""}>${h === 0 ? "Midnight" : h === 12 ? "Noon" : h + " AM"}</option>`).join("")}</select></span>
+      <p class="hint">Train late? Workouts before this time count as the day before.</p>
+    </section>
     <section class="card"><h2>Rest timer</h2>
       <div class="line"><span>New exercises</span>${bigStepper("default-rest", clock(data.rest))}</div>
       <div class="choice">${[["", "Vibrate"], ["1", "Vibrate + beep"]].map(([on, label]) => `<button data-do="beep" data-on="${on}" aria-pressed="${data.beep === Boolean(on)}">${label}</button>`).join("")}</div>
@@ -1416,8 +1434,8 @@ async function checkCopies() {
     toast(kept ? "Part of a workout was damaged. A copy was kept." : "Part of a workout was damaged.");
   }
   const text = localStorage.getItem(SAVE_NAME);
-  const today = copies.some((c) => c.why === "day" && dateKey(new Date(c.when)) === dateKey());
-  if (!today && text && text === lastSaved && workoutsDone().length) await keepCopy("day", text);
+  const copied = copies.some((c) => c.why === "day" && dateKey(new Date(c.when)) === dateKey());
+  if (!copied && text && text === lastSaved && workoutsDone().length) await keepCopy("day", text);
   if (["workout", "settings"].includes(page().name) && !$("#sheet").open && document.activeElement.tagName !== "INPUT") draw();
 }
 
@@ -1633,9 +1651,9 @@ function showSheet(html, full) {
 const closeSheet = () => { if ($("#sheet").open) $("#sheet").close(); };
 
 let askAction = null;
-function ask(title, text, yes, action) {
+function ask(title, text, yes, action, no = "Cancel") {
   askAction = action;
-  showSheet(`<h2>${esc(title)}</h2><p>${esc(text)}</p><button class="main wide" data-do="yes">${esc(yes)}</button><button class="wide" data-do="close-sheet">Cancel</button>`);
+  showSheet(`<h2>${esc(title)}</h2><p>${esc(text)}</p><button class="main wide" data-do="yes">${esc(yes)}</button><button class="wide" data-do="close-sheet">${no}</button>`);
 }
 
 function showMenu(i) {
@@ -1696,10 +1714,10 @@ function savePlates() {
 }
 
 function showDayMenu() {
-  const isPast = current.date !== dateKey();
+  const isPast = current.date !== today();
   showSheet(`<h2>${isPast ? niceDate(current.date) : dayName(current.day)}</h2>
     ${current.items.length ? `<button class="wide" data-do="workout-note">${current.note ? "Edit note" : "Add a note"}</button>` : ""}
-    ${isPast && isSaved() ? `<button class="wide" data-do="change-date">Change date</button>` : ""}
+    ${isSaved() ? `<button class="wide" data-do="change-date">Change date</button>` : ""}
     ${isPast ? "" : `<a class="button wide" href="#plan/${current.day}">Edit the plan for ${dayName(current.day)}</a>`}
     ${isPast && current.items.length ? `<button class="wide" data-do="repeat-this">Do this again today</button>` : ""}
     ${!isPast && canRepeat() ? `<button class="wide" data-do="repeat">Repeat a workout</button>` : ""}
@@ -1830,10 +1848,10 @@ function showWorkoutNote() {
 
 // Pick a date for a missed workout, or move the open workout to another date.
 function showDatePicker(moving) {
-  const date = moving ? current.date : dateKey(new Date(Date.now() - DAY_MS));
+  const date = moving ? current.date : dayOf(Date.now() - DAY_MS);
   showSheet(`<h2>${moving ? "Change date" : "Log a past workout"}</h2>
     <label class="ask" for="past-date">Date</label>
-    <input type="date" id="past-date" value="${date}" max="${dateKey()}">
+    <input type="date" id="past-date" value="${date}" max="${today()}">
     ${moving ? "" : `<label class="ask" for="past-day">Which workout</label>
     <span class="pop"><select id="past-day">${[...WEEK, ...savedIds()].map((d) => `<option value="${d}" ${d === dayFor(date) ? "selected" : ""}>${esc(isSavedId(d) ? titleOf(d) : dayLabel(d))}</option>`).join("")}</select></span>`}
     <button class="main wide" data-do="${moving ? "move-date" : "open-new-past"}">${moving ? "Move workout" : "Continue"}</button>
@@ -1842,16 +1860,36 @@ function showDatePicker(moving) {
 
 function pickedDate() {
   const date = $("#past-date").value;
-  if (date && date <= dateKey()) return date;
+  if (date && date <= today()) return date;
   closeSheet();
   toast("Pick today or an earlier date.");
   return null;
 }
 
+// A new start for your day. A workout from earlier today may now belong to yesterday, so ask.
+function setDayStart(hour) {
+  catchUp();
+  data.dayStart = hour;
+  save();
+  const early = Object.values(data.workouts).find((w) => w.date === dateKey() && w.checked && dateKey(new Date(w.checked)) === w.date
+    && dayOf(w.checked) < w.date && !data.workouts[dayOf(w.checked) + "_" + w.day]);
+  restart();
+  if (!early) return toast("Saved");
+  const to = dayOf(early.checked);
+  ask("Move this workout too?", `${early.title || "Your workout"} is on ${niceDate(early.date)}. Your day starts later now, so it would be ${niceDate(to)}.`, "Move it", () => {
+    showWorkout(early.date, early.day);
+    moveTo(to);
+    restart();
+  }, "Leave it there");
+}
+
 function moveWorkout() {
   const date = pickedDate();
-  if (!date || date === current.date) return closeSheet();
   closeSheet();
+  if (date && date !== current.date) moveTo(date);
+}
+
+function moveTo(date) {
   catchUp();
   if (data.workouts[date + "_" + current.day]) {
     return toast(`You already have a ${dayName(current.day)} workout on ${niceDate(date)}.`);
@@ -1863,7 +1901,7 @@ function moveWorkout() {
     delete data.workouts[moved.date + "_" + moved.day];
     current = moved;
     current.date = to;
-    view = { date: to, day: current.day, open: {}, live: to === dateKey() };
+    view = { date: to, day: current.day, open: {}, live: to === today() };
     saveWorkout();
     draw();
   };
@@ -2119,8 +2157,8 @@ function pickExercise(name) {
 // Buttons carry a data-do="something" label. This list says what each one does.
 
 const actions = {
-  day: (d) => { showWorkout(dateKey(), d.day); drawWorkout(); },
-  today: () => { restart(); if (current.date !== dateKey()) { showWorkout(dateKey(), dayFor(dateKey())); draw(); } },
+  day: (d) => { showWorkout(today(), d.day); drawWorkout(); },
+  today: () => { restart(); if (current.date !== today()) { showWorkout(today(), dayFor(today())); draw(); } },
   focus: (d) => {
     view.focus = isOpen(+d.i) ? -1 : +d.i;
     view.open = {};
@@ -2214,7 +2252,7 @@ const actions = {
     const date = pickedDate();
     if (!date) return;
     closeSheet();
-    if (isSavedId(day) && date === dateKey()) {
+    if (isSavedId(day) && date === today()) {
       restart();
       useWorkout(titleOf(day), planFor(day), day);
     } else if (isSavedId(day)) {
@@ -2408,6 +2446,7 @@ document.addEventListener("input", (event) => {
 document.addEventListener("change", (event) => {
   // Choosing a date also picks that weekday's workout. You can still change it.
   if (event.target.id === "past-date" && event.target.value && $("#past-day")) $("#past-day").value = dayFor(event.target.value);
+  if (event.target.id === "day-start") setDayStart(+event.target.value);
   if (event.target.id === "group") { picking.group = event.target.value; picking.shown = PAGE; drawResults(); }
   if (event.target.id === "copy-day" && event.target.value) {
     const from = event.target.value, to = event.target.dataset.day;
@@ -2460,11 +2499,11 @@ $("#sheet").addEventListener("close", () => { if (page().name === "workout" && $
 window.addEventListener("resize", () => { if (page().name === "history") draw(); });
 
 // Coming back to the app: if it's a new day, show the new day's workout.
-let hiddenOn = dateKey();
+let hiddenOn = today();
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") { hiddenOn = dateKey(); return; }
+  if (document.visibilityState === "hidden") { hiddenOn = today(); return; }
   lastTouch = Date.now();
-  if (hiddenOn !== dateKey()) { restart(); checkCopies(); }
+  if (hiddenOn !== today()) { restart(); checkCopies(); }
   else if (localStorage.getItem(SAVE_NAME) !== lastSaved) reloadFromStorage();
   updateAwake();
   drawTimer();
@@ -2481,9 +2520,9 @@ function reloadFromStorage() {
   draw();
 }
 
-// If the app stays open past midnight, move on to the new day.
+// If the app stays open into the next day, move on to the new day.
 setInterval(() => {
-  if (view.live && current.date !== dateKey() && !$("#sheet").open && pickStart().date !== current.date) restart();
+  if (view.live && current.date !== today() && !$("#sheet").open && pickStart().date !== current.date) restart();
 }, 60000);
 
 // sw.js says when it has downloaded a newer version of the app.
